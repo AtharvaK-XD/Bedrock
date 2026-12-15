@@ -55,8 +55,9 @@ export default function BrowserAuthCallback() {
           });
           if (profileRes.ok) {
             const profileData = await profileRes.json();
-            if (profileData?.profile?.plan) {
-              userPlan = profileData.profile.plan;
+            const resolvedPlan = profileData?.plan || profileData?.profile?.plan;
+            if (resolvedPlan) {
+              userPlan = resolvedPlan;
             }
           }
         } catch (planErr) {

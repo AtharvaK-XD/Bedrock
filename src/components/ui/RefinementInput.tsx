@@ -332,7 +332,7 @@ export function RefinementInput({ onSubmit, className }: RefinementInputProps) {
                                       isOpen: true,
                                       featureName: m.name,
                                       requiredTier: reqTier === 'ultimate' ? 'ultimate' : 'pro',
-                                      reason: `${m.name} is reserved for ${reqTier.toUpperCase()} Plan members ($${reqTier === 'ultimate' ? '50' : '20'} / month). Upgrade your plan to get full access.`,
+                                      reason: `${m.name} is reserved for ${reqTier.toUpperCase()} Plan members ($${reqTier === 'ultimate' ? '50' : '20'} / 30 days). Upgrade your plan to get full access.`,
                                     });
                                     setIsModelDropdownOpen(false);
                                     return;

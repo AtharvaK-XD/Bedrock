@@ -576,7 +576,7 @@ export function RichInput({
                               isOpen: true,
                               featureName: agent.name,
                               requiredTier: minRequired,
-                              reason: `${agent.name} models require an active ${minRequired.toUpperCase()} Plan ($${minRequired === 'ultimate' ? '50' : '20'} / month). Upgrade your plan to get full access.`,
+                              reason: `${agent.name} models require an active ${minRequired.toUpperCase()} Plan ($${minRequired === 'ultimate' ? '50' : '20'} / 30 days). Upgrade your plan to get full access.`,
                             });
                             setActiveDropdown(null);
                             return;
@@ -663,7 +663,7 @@ export function RichInput({
                           isOpen: true,
                           featureName: model.name,
                           requiredTier: required === 'ultimate' ? 'ultimate' : 'pro',
-                          reason: `${model.name} requires an active ${required.toUpperCase()} Plan ($${required === 'ultimate' ? '50' : '20'} / month). Upgrade your plan to get full access.`,
+                          reason: `${model.name} requires an active ${required.toUpperCase()} Plan ($${required === 'ultimate' ? '50' : '20'} / 30 days). Upgrade your plan to get full access.`,
                         });
                         setActiveDropdown(null);
                         return;
@@ -747,7 +747,7 @@ export function RichInput({
                           <div className="flex flex-col gap-0.5 mb-1.5">
                             <div className="flex items-center justify-between px-2 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-teal-400">
                               <span>Ultimate Tier</span>
-                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$50/mo</span>
+                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$50 / 30d</span>
                             </div>
                             {ultimateModels.map((m) => renderModelButton(m as AgentModel, 'ultimate'))}
                           </div>
@@ -758,7 +758,7 @@ export function RichInput({
                           <div className="flex flex-col gap-0.5 mb-1.5">
                             <div className="flex items-center justify-between px-2 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-teal-400">
                               <span>Pro Tier</span>
-                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$20/mo</span>
+                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$20 / 30d</span>
                             </div>
                             {proModels.map((m) => renderModelButton(m as AgentModel, 'pro'))}
                           </div>
@@ -769,7 +769,7 @@ export function RichInput({
                           <div className="flex flex-col gap-0.5">
                             <div className="flex items-center justify-between px-2 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-teal-400">
                               <span>Free Tier</span>
-                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$0/mo</span>
+                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$0</span>
                             </div>
                             {freeModels.map((m) => renderModelButton(m as AgentModel, 'free'))}
                           </div>

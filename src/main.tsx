@@ -28,9 +28,10 @@ const posthogOptions = {
 
 // Restore saved appearance and initialize secure key store before render
 applyAppearanceToDom()
-syncAnthropicModelsIfAvailable()
-syncAllConfiguredModels()
 initSecureKeyStore().finally(() => {
+  // Run model discovery only after Electron safeStorage keys have finished decrypting into memory
+  syncAnthropicModelsIfAvailable()
+  syncAllConfiguredModels()
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <PostHogProvider

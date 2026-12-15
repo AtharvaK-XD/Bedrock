@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
+import { useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock, Check, X, ArrowRight, Crown } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { isDesktopApp } from '../../lib/platform';
 import { useUserProfile } from '../../lib/useUserProfile';
 import { normalizeTier } from '../../lib/subscriptionTiers';
+import { useDialogBehavior } from '../../lib/useDialogBehavior';
 
 export interface UpgradeModalProps {
   isOpen: boolean;
@@ -22,16 +23,8 @@ export function UpgradeModal({
   reason,
 }: UpgradeModalProps) {
   const navigate = useNavigate();
-
-  useEffect(() => {
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogBehavior(dialogRef, isOpen, onClose);
 
   const { profile } = useUserProfile();
   const userTier = normalizeTier(profile?.plan);
@@ -47,8 +40,8 @@ export function UpgradeModal({
   const proFeatures = [
     'Unlock Claude Sonnet 5.5 & GPT-6.1 Sol / Luna',
     'Unlock DeepSeek R1, Grok 4.7 & o3-mini reasoning',
-    'Unlimited daily prompt generations ($0 marginal cost)',
-    'Up to 15 nodes in Branching DAG visual editor',
+    'Unlimited prompt generations ($0 marginal cost)',
+    'Up to 10 nodes in Branching DAG visual editor',
     'One-click export to .cursorrules & system prompts',
     'Save up to 100 prompts in private Library with search',
   ];
@@ -57,7 +50,7 @@ export function UpgradeModal({
     'Unlock Claude Opus 5.5, GPT-6 Astra & OpenAI o1',
     'Unlock Gemini 4 Argon (1M+ Context) & Llama 3.1 405B',
     'Unlock Perplexity Sonar Reasoning Pro search grounding',
-    'Unlimited nodes in Branching DAG visual pipelines',
+    'Up to 20 nodes in Branching DAG visual pipelines',
     'Automated Eval Assertions & quality rubric judge',
     'VIP low-latency queue & lifetime execution traces',
   ];
@@ -76,6 +69,10 @@ export function UpgradeModal({
         <div className="absolute inset-0" onClick={onClose} />
 
         <motion.div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={planTitle}
           initial={{ opacity: 0, scale: 0.95, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 15 }}
@@ -122,11 +119,11 @@ export function UpgradeModal({
             <div className="flex items-baseline justify-between mb-3 pb-3 border-b border-white/[0.06]">
               <div>
                 <span className="text-sm font-semibold text-white">{planTitle}</span>
-                <span className="text-[11px] text-gray-400 block">Flat monthly subscription</span>
+                <span className="text-[11px] text-gray-400 block">30-day access pass · No auto-renew</span>
               </div>
               <div className="text-right">
                 <span className="text-xl font-bold font-mono text-white">{planUsd}</span>
-                <span className="text-xs text-gray-400">/mo ({planInr})</span>
+                <span className="text-xs text-gray-400">/ 30 days ({planInr})</span>
               </div>
             </div>
 

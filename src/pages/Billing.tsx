@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { 
   CheckCircle2, 
@@ -23,6 +23,7 @@ import { usePromptQuota } from '../lib/usePromptQuota';
 import { normalizeTier, TIER_LIMITS } from '../lib/subscriptionTiers';
 import { getPlanPrice, planPriceLabel } from '../lib/pricing';
 import { getAuthHeaders } from '../lib/api';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 
 export interface PaymentHistoryItem {
   orderId: string;
@@ -57,6 +58,8 @@ export default function Billing() {
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<PaymentHistoryItem | null>(null);
+  const receiptModalRef = useRef<HTMLDivElement>(null);
+  useDialogBehavior(receiptModalRef, Boolean(selectedReceipt), () => setSelectedReceipt(null));
 
   useEffect(() => {
     const d = new Date();
@@ -112,7 +115,11 @@ export default function Billing() {
     }, 600);
   };
 
-  const planPrice = getPlanPrice(currentTier === 'ultimate' ? 'ultimate' : 'pro');
+  const activeCurrency: 'USD' | 'INR' =
+    (historyItems.find((inv) => ['paid', 'captured', 'completed', 'active'].includes((inv.status || '').toLowerCase())) || historyItems[0])?.currency === 'USD'
+      ? 'USD'
+      : 'INR';
+  const planPrice = getPlanPrice(currentTier === 'ultimate' ? 'ultimate' : 'pro', activeCurrency);
   const planDisplayName = currentTier === 'ultimate' ? 'Ultimate Plan' : currentTier === 'pro' ? 'Pro Plan' : 'Free Tier';
 
   // Format currency helpers
@@ -209,7 +216,7 @@ export default function Billing() {
                       </span>
                     </div>
                     <p className="text-sm text-neutral-400 mt-1 font-sans">
-                      Daily quota: <span className="text-white font-mono">{sessionLimit} prompts/day</span> · Core Gemini & Groq models · 5 pipeline nodes.
+                      5-hour quota: <span className="text-white font-mono">{sessionLimit} prompts / 5h</span> · Core Gemini & Groq models · 5 pipeline nodes.
                     </p>
                   </div>
                 </div>
@@ -486,12 +493,14 @@ export default function Billing() {
                       {isFree ? '₹0.00' : `${planPrice.symbol}${planPrice.base}`}
                     </span>
                   </div>
-                  <div className="flex justify-between text-neutral-400">
-                    <span>Tax (GST)</span>
-                    <span className="text-white font-medium">
-                      {isFree ? '₹0.00' : `${planPrice.symbol}${planPrice.gst}`}
-                    </span>
-                  </div>
+                  {(isFree || activeCurrency === 'INR') && (
+                    <div className="flex justify-between text-neutral-400">
+                      <span>Tax (GST)</span>
+                      <span className="text-white font-medium">
+                        {isFree ? '₹0.00' : `${planPrice.symbol}${planPrice.gst}`}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="h-px bg-white/10" />
@@ -553,10 +562,21 @@ export default function Billing() {
 
       {/* View Receipt Modal */}
       {selectedReceipt && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-          <div className="w-full max-w-lg bg-sf-121417 border border-white/15 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl relative font-sans text-white">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+          onClick={() => setSelectedReceipt(null)}
+        >
+          <div
+            ref={receiptModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Payment receipt"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-sf-121417 border border-white/15 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl relative font-sans text-white"
+          >
             <button
               type="button"
+              aria-label="Close receipt"
               onClick={() => setSelectedReceipt(null)}
               className="absolute top-5 right-5 text-neutral-400 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
             >

@@ -370,7 +370,7 @@ export default function PromptTester() {
                             isOpen: true,
                             featureName: m.name,
                             requiredTier: required === 'ultimate' ? 'ultimate' : 'pro',
-                            reason: `${m.name} is reserved for ${required.toUpperCase()} Plan members ($${required === 'ultimate' ? '50' : '20'} / month). Upgrade to benchmark with this model.`,
+                            reason: `${m.name} is reserved for ${required.toUpperCase()} Plan members ($${required === 'ultimate' ? '50' : '20'} / 30 days). Upgrade to benchmark with this model.`,
                           });
                           setActiveDropdown(null);
                           return;
@@ -419,7 +419,7 @@ export default function PromptTester() {
                     {ultimateModels.length > 0 && (
                       <div className="flex flex-col gap-0.5">
                         <div className="px-2 pt-1.5 pb-0.5 text-[9px] font-bold uppercase tracking-wider text-teal-400">
-                          Ultimate Tier ($50/mo)
+                          Ultimate Tier ($50 / 30d)
                         </div>
                         {ultimateModels.map((m: any) => renderItem(m, 'ultimate'))}
                       </div>
@@ -427,7 +427,7 @@ export default function PromptTester() {
                     {proModels.length > 0 && (
                       <div className="flex flex-col gap-0.5">
                         <div className="px-2 pt-1.5 pb-0.5 text-[9px] font-bold uppercase tracking-wider text-teal-400">
-                          Pro Tier ($20/mo)
+                          Pro Tier ($20 / 30d)
                         </div>
                         {proModels.map((m: any) => renderItem(m, 'pro'))}
                       </div>
@@ -435,7 +435,7 @@ export default function PromptTester() {
                     {freeModels.length > 0 && (
                       <div className="flex flex-col gap-0.5">
                         <div className="px-2 pt-1.5 pb-0.5 text-[9px] font-bold uppercase tracking-wider text-teal-400">
-                          Free Tier ($0/mo)
+                          Free Tier ($0)
                         </div>
                         {freeModels.map((m: any) => renderItem(m, 'free'))}
                       </div>
