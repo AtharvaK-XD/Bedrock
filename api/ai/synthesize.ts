@@ -16,7 +16,7 @@ import {
   failureOutcome,
   aiDeadlineFrom,
   afterResponse,
-  TRUNCATED_ANSWER_MESSAGE,
+  cutOffMessage,
 } from '../_lib/aiHttp.js';
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
 import { buildSynthesisSystemPrompt, FINAL_INTEGRITY_CHECK } from '../_lib/aiPrompts.js';
@@ -193,7 +193,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         'X-Accel-Buffering': 'no',
       });
 
-      const { text, model, truncated, usage } = await executeAiCompletion(
+      const { text, model, truncated, stopReason, usage } = await executeAiCompletion(
         userContent,
         systemPrompt,
         user?.id,
@@ -242,7 +242,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         missingSections: streamValidation.missingSections,
         promptText: streamedText.trim(),
         // Only present when the answer was cut off at the output limit
-        ...(truncated ? { truncated: true, message: TRUNCATED_ANSWER_MESSAGE } : {}),
+        ...(truncated ? { truncated: true, message: cutOffMessage(stopReason) } : {}),
       })}\n\n`);
       res.write('data: [DONE]\n\n');
       res.end();

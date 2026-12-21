@@ -173,6 +173,9 @@ export function splitGst(amountPaise: number): { basePaise: number; gstPaise: nu
 
 type Sql = (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
 
+/** Why a captured payment needs a human: it bought nothing, or it put an end date on a plan that had none. */
+export type PaymentReview = 'ULTIMATE_ALREADY_RUNNING' | 'PLAN_HAS_NO_END_DATE' | 'NO_END_DATE_PLAN_REPLACED';
+
 export type OrderCompletion =
   /** The order was unpaid and is now paid; accountTier is what the account has now, planExpiresAt its end date */
   | {
@@ -184,6 +187,8 @@ export type OrderCompletion =
       /** What the order was for, in the currency's smallest unit (paise / cents): for the receipt */
       amount: number;
       currency: BillingCurrency;
+      /** Set only when a human should look at this payment (the plan rules themselves are unchanged) */
+      review?: PaymentReview;
     }
   /** The same payment was already applied to this order (a retry, or the webhook after the browser): nothing changed */
   | { kind: 'already_paid'; orderTier: PaidTier; accountTier: PaidTier; userId: string; planExpiresAt: string | null }
@@ -223,11 +228,13 @@ export async function completePaidOrder(sql: Sql, p: CompletionInput): Promise<O
   try {
     return await completeWithExpiry(sql, p);
   } catch (err) {
-    // The code can be deployed before migration 0020 / db/roles.sql: a payment must still be applied (without an
-    // end date) rather than fail after the customer was charged. Remove this fallback once 0020 is everywhere.
-    if (!isMissingColumn(err)) throw err;
-    billingAlert('PLAN_EXPIRY_COLUMN_MISSING', { orderId: p.orderId, action: 'run migration 0020 and db/roles.sql' });
-    return completeWithoutExpiry(sql, p);
+    // A database without migration 0020 / db/roles.sql cannot store the end date. Applying the payment without one
+    // left an expired customer on Free although they had paid, and gave a new customer a plan that never ends. The
+    // statement changed nothing, so the order stays unpaid: the browser can retry and Razorpay sends the webhook again.
+    if (isMissingColumn(err)) {
+      billingAlert('PLAN_EXPIRY_COLUMN_MISSING', { orderId: p.orderId, action: 'run migration 0020 and db/roles.sql; the payment is not applied until then' });
+    }
+    throw err;
   }
 }
 
@@ -272,13 +279,16 @@ async function completeWithExpiry(sql: Sql, p: CompletionInput): Promise<OrderCo
     )
     SELECT paid.user_id, paid.tier, paid.amount, paid.currency,
       (SELECT count(*) FROM upgraded)::int AS upgraded,
-      COALESCE((SELECT plan_expires_at FROM upgraded LIMIT 1), (SELECT plan_expires_at FROM "User" WHERE id = paid.user_id)) AS plan_expires_at
-    FROM paid
-  `) as Array<{ user_id: string; tier: string; amount: number; currency: string; upgraded: number; plan_expires_at: unknown }>;
+      COALESCE((SELECT plan_expires_at FROM upgraded LIMIT 1), before.plan_expires_at) AS plan_expires_at,
+      before.subscription_tier AS previous_tier, before.plan_expires_at AS previous_expires_at
+    -- "User" is read here as it was BEFORE this statement (a statement never sees its own updates)
+    FROM paid LEFT JOIN "User" AS before ON before.id = paid.user_id
+  `) as PaidRow[];
 
   const done = rows[0];
   if (done) {
     const orderTier = normalizePaidTier(done.tier) ?? 'pro';
+    const review = paymentReview(done);
     // Not upgraded = the account has a running Ultimate plan and this was a Pro order
     return {
       kind: 'paid',
@@ -288,6 +298,7 @@ async function completeWithExpiry(sql: Sql, p: CompletionInput): Promise<OrderCo
       planExpiresAt: toIsoOrNull(done.plan_expires_at),
       amount: Number(done.amount),
       currency: done.currency === 'USD' ? 'USD' : 'INR',
+      ...(review ? { review } : {}),
     };
   }
 
@@ -301,59 +312,23 @@ async function completeWithExpiry(sql: Sql, p: CompletionInput): Promise<OrderCo
   return explainNoChange(order, p.paymentId);
 }
 
-/** The statement used before migration 0020 (no plan end date). Only reached through the fallback above. */
-async function completeWithoutExpiry(sql: Sql, p: CompletionInput): Promise<OrderCompletion> {
-  const paidAmount = typeof p.paidAmount === 'number' && Number.isFinite(p.paidAmount) ? Math.round(p.paidAmount) : null;
-  const paidCurrency = p.paidCurrency ? p.paidCurrency.toUpperCase().trim() : null;
-  const rows = (await sql`
-    WITH paid AS (
-      UPDATE "PaymentRecord"
-      SET payment_id = ${p.paymentId}, signature = COALESCE(${p.signature}::text, signature), status = 'captured', updated_at = NOW()
-      WHERE order_id = ${p.orderId}
-        AND (${p.userId}::text IS NULL OR user_id = ${p.userId}::text)
-        AND user_id IS NOT NULL
-        AND status = 'created'
-        AND (${paidAmount}::int IS NULL OR ${paidAmount}::int >= amount)
-        AND (
-          (currency = 'USD' AND (${paidCurrency}::text IS NULL OR ${paidCurrency}::text = 'USD') AND amount = CASE WHEN tier = 'ultimate' THEN ${BILLING_PLANS.ultimate.amountCents}::int ELSE ${BILLING_PLANS.pro.amountCents}::int END)
-          OR
-          (currency = ${BILLING_CURRENCY} AND (${paidCurrency}::text IS NULL OR ${paidCurrency}::text = ${BILLING_CURRENCY}) AND amount >= CASE WHEN tier = 'ultimate' THEN ${BILLING_PLANS.ultimate.amountPaise}::int ELSE ${BILLING_PLANS.pro.amountPaise}::int END)
-        )
-      RETURNING user_id, amount, currency, CASE WHEN tier = 'ultimate' THEN 'ultimate' ELSE 'pro' END AS tier
-    ),
-    upgraded AS (
-      UPDATE "User" AS u
-      SET subscription_tier = paid.tier,
-          plan = CASE WHEN paid.tier = 'ultimate' THEN 'Ultimate Plan' ELSE 'Pro Plan' END,
-          updated_at = NOW()
-      FROM paid
-      WHERE u.id = paid.user_id
-        AND (paid.tier = 'ultimate' OR COALESCE(u.subscription_tier, 'free') <> 'ultimate')
-      RETURNING u.id
-    )
-    SELECT paid.user_id, paid.tier, paid.amount, paid.currency, (SELECT count(*) FROM upgraded)::int AS upgraded FROM paid
-  `) as Array<{ user_id: string; tier: string; amount: number; currency: string; upgraded: number }>;
+type PaidRow = {
+  user_id: string;
+  tier: string;
+  amount: number;
+  currency: string;
+  upgraded: number;
+  plan_expires_at: unknown;
+  previous_tier: string | null;
+  previous_expires_at: unknown;
+};
 
-  const done = rows[0];
-  if (done) {
-    const orderTier = normalizePaidTier(done.tier) ?? 'pro';
-    return {
-      kind: 'paid',
-      orderTier,
-      accountTier: Number(done.upgraded) > 0 ? orderTier : 'ultimate',
-      userId: done.user_id,
-      planExpiresAt: null,
-      amount: Number(done.amount),
-      currency: done.currency === 'USD' ? 'USD' : 'INR',
-    };
-  }
-  const [order] = (await sql`
-    SELECT o.user_id, o.tier, o.status, o.payment_id, o.amount, o.currency, u.subscription_tier
-    FROM "PaymentRecord" o LEFT JOIN "User" u ON u.id = o.user_id
-    WHERE o.order_id = ${p.orderId} AND (${p.userId}::text IS NULL OR o.user_id = ${p.userId}::text)
-    LIMIT 1
-  `) as Array<{ user_id: string; tier: string; status: string; payment_id: string | null; amount: number; currency: string; subscription_tier: string | null }>;
-  return explainNoChange(order, p.paymentId);
+function paymentReview(row: PaidRow): PaymentReview | null {
+  if (Number(row.upgraded) === 0) return 'ULTIMATE_ALREADY_RUNNING';
+  // The statement leaves no end date only for an account that already had this plan without one
+  if (row.plan_expires_at === null) return 'PLAN_HAS_NO_END_DATE';
+  if (row.previous_expires_at === null && normalizePaidTier(row.previous_tier)) return 'NO_END_DATE_PLAN_REPLACED';
+  return null;
 }
 
 function explainNoChange(
