@@ -73,11 +73,11 @@ describe('request shapes that used to crash the AI routes answer 400, before any
     ['refine: instruction is a number', refine, { currentPrompt: 'a', instruction: 5 }],
     ['synthesize: rawText is a number', synthesize, { idea: { rawText: 123 } }],
     ['synthesize: targetType is an object', synthesize, { idea: { rawText: 'x', targetType: {} } }],
-    ['synthesize: answers is not a list', synthesize, { idea: { rawText: 'x' }, answers: { q1: 'a' } }],
-    ['synthesize: an answer is null', synthesize, { idea: { rawText: 'x' }, answers: [null] }],
-    ['synthesize: an answer value is an object', synthesize, { idea: { rawText: 'x' }, answers: [{ questionId: 'q1', value: { a: 1 } }] }],
-    ['synthesize: questions is a string', synthesize, { idea: { rawText: 'x' }, questions: 'q1' }],
-    ['synthesize: a questionText is a number', synthesize, { idea: { rawText: 'x' }, questions: [{ id: 'q1', questionText: 9 }] }],
+    ['synthesize: answers is not a list', synthesize, { idea: { rawText: 'chess' }, answers: { q1: 'a' } }],
+    ['synthesize: an answer is null', synthesize, { idea: { rawText: 'chess' }, answers: [null] }],
+    ['synthesize: an answer value is an object', synthesize, { idea: { rawText: 'chess' }, answers: [{ questionId: 'q1', value: { a: 1 } }] }],
+    ['synthesize: questions is a string', synthesize, { idea: { rawText: 'chess' }, questions: 'q1' }],
+    ['synthesize: a questionText is a number', synthesize, { idea: { rawText: 'chess' }, questions: [{ id: 'q1', questionText: 9 }] }],
   ])('%s', async (_label, handler, body) => {
     const r = await call(handler as any, body);
     expect(r.statusCode).toBe(400);
@@ -122,24 +122,24 @@ describe('quota refund: only when no provider answered', () => {
   it('every provider failed -> refunded (test, refine, synthesize, questions)', async () => {
     executeAiCompletion.mockRejectedValue(new AiCompletionError('AI_ALL_PROVIDERS_FAILED', 'busy'));
     await call(testEndpoint, { prompt: 'hi' });
-    await call(refine, { currentPrompt: 'p', instruction: 'i' });
-    await call(synthesize, { idea: { rawText: 'x' } });
-    await call(generateQuestions, { ideaText: 'x' });
+    await call(refine, { currentPrompt: 'p', instruction: 'shorter' });
+    await call(synthesize, { idea: { rawText: 'chess' } });
+    await call(generateQuestions, { ideaText: 'chess' });
     expect(releaseQuota).toHaveBeenCalledTimes(4);
   });
 
   it('a stream cut off by the provider before it finished -> refunded (nothing usable was delivered)', async () => {
     executeAiCompletion.mockRejectedValue(new AiCompletionError('AI_STREAM_INTERRUPTED', 'cut'));
-    await call(synthesize, { idea: { rawText: 'x' }, stream: true });
+    await call(synthesize, { idea: { rawText: 'chess' }, stream: true });
     expect(releaseQuota).toHaveBeenCalledTimes(1);
   });
 
   it('the model answered but the answer was unusable -> NOT refunded (it was a paid call)', async () => {
     executeAiCompletion.mockResolvedValue({ text: 'not questions at all', model: 'm' });
-    const q = await call(generateQuestions, { ideaText: 'x' });
+    const q = await call(generateQuestions, { ideaText: 'chess' });
     expect(q.statusCode).toBe(200); // the built-in questions
     executeAiCompletion.mockResolvedValue({ text: '<updated_prompt>half', model: 'm', truncated: true });
-    const f = await call(refine, { currentPrompt: 'p', instruction: 'i' });
+    const f = await call(refine, { currentPrompt: 'p', instruction: 'shorter' });
     expect(f.statusCode).toBe(422);
     expect(releaseQuota).not.toHaveBeenCalled();
   });

@@ -113,6 +113,27 @@ describe('synthesis wrapper', () => {
   });
 });
 
+describe('the six common parts (goal, context, requirements, limits, output format, checks)', () => {
+  it('are asked for in every final prompt, but never added to a document that is only refined', () => {
+    for (const { id } of Object.values(USE_CASE_PROFILES)) {
+      expect(buildSynthesisSystemPrompt(id), id).toMatch(/the GOAL .*the CONTEXT .*the REQUIREMENTS .*the LIMITS .*the OUTPUT FORMAT .*the CHECKS/);
+      expect(buildRefineSystemPrompt(id), id).not.toMatch(/the finished document makes six things clear/);
+    }
+  });
+
+  it('every template has a place for open decisions and for checks', () => {
+    for (const [name, t] of TEMPLATES) {
+      const blueprint = t.slice(t.indexOf('### MANDATORY STRUCTURAL BLUEPRINT'), t.indexOf('### PRE-FLIGHT SILENT SELF-AUDIT'));
+      expect(blueprint, name).toMatch(/^> Assumptions/m);
+      expect(blueprint, name).toMatch(/^## .*(?:Acceptance|Sign-Off|Checks?\b|Checklist|Verification|Definition of Done|Test|Rubric)/im);
+    }
+  });
+
+  it('a skipped question or "not sure" is an open decision', () => {
+    expect(BEDROCK_DOCUMENT_CRAFT_RULES).toMatch(/every question the user skipped and every answer that means "not sure" or "choose for me"/);
+  });
+});
+
 describe('document craft rules stay out of the prompt tester', () => {
   it('the universal rules (used by /api/ai/test) do not carry them; synthesis and refine do', () => {
     expect(BEDROCK_UNIVERSAL_GUARDRAILS).not.toMatch(/Assumptions|role blueprint/);

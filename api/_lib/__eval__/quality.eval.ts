@@ -11,7 +11,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 // Live, paid AI calls: never part of `npx vitest run` or CI (see vitest.eval.config.ts).
 //
 // Env (all optional):
-//   EVAL_PHASES   generate,judge,summary (default all three)
+//   EVAL_PHASES   generate,judge,summary (default all three); intent (only when named): what the question step decides
+//                 for INTENT_CASES, one short call per case and model
 //   EVAL_CASES    comma list of case ids or prefixes (default all 21)
 //   EVAL_MODELS   comma list of provider ids (default the 5 server models)
 //   EVAL_REPEATS  runs per case and model (default 1)
@@ -104,7 +105,7 @@ import refine from '../../ai/refine.js';
 import { getUseCaseProfile } from '../useCaseProfiles.js';
 import { checkQuestionQuality } from '../validation.js';
 import { AI_PROVIDERS } from '../loadBalancer.js';
-import { EVAL_CASES, EVAL_MODELS, PRICE_PER_MILLION, type EvalCase } from './cases.js';
+import { EVAL_CASES, INTENT_CASES, EVAL_MODELS, PRICE_PER_MILLION, type EvalCase } from './cases.js';
 
 // ---------------------------------------------------------------- setup
 
@@ -352,6 +353,43 @@ async function runGeneration(runDir: string, results: any) {
   }
   };
   await Promise.all(models.map((m) => worker(m)));
+}
+
+// ---------------------------------------------------------------- intent
+
+const QUESTION_RANGE = { vague: [2, 4], partial: [1, 3], clear: [0, 1] } as const;
+
+/** Runs INTENT_CASES through the question route and records what was expected and what came back. */
+async function runIntent(runDir: string, results: any) {
+  const filters = list(process.env.EVAL_CASES);
+  const models = list(process.env.EVAL_MODELS).length ? list(process.env.EVAL_MODELS) : [...EVAL_MODELS];
+  const budget = Number(process.env.EVAL_BUDGET_USD) || 3;
+  const records: any[] = (results.intent = []);
+  for (const model of models) {
+    for (const c of INTENT_CASES.filter((x) => filters.length === 0 || filters.some((f) => x.id.startsWith(f)))) {
+      if (spentUsd >= budget) {
+        records.push({ caseId: c.id, model, skipped: 'budget' });
+        continue;
+      }
+      const { res, attempts } = await callRoute(model, generateQuestions, { ideaText: c.idea, targetType: c.targetType, responseVersion: 2 });
+      const body = res?.body ?? {};
+      const got = body.status === 'needs_detail' ? (body.reason === 'not_a_request' ? 'not_a_request' : 'gate') : body.clarity;
+      const usedFallback = JSON.stringify(body.questions) === JSON.stringify(getUseCaseProfile(c.targetType).fallbackQuestions);
+      const count = body.questions?.length ?? 0;
+      const range = QUESTION_RANGE[c.expect as keyof typeof QUESTION_RANGE];
+      records.push({
+        caseId: c.id, model, expected: c.expect, got, count, usedFallback,
+        ok: got === c.expect && !usedFallback && (!range || (count >= range[0] && count <= range[1])),
+        // The worst mistake: a real idea was refused
+        refusedIdea: Boolean(range) && body.status === 'needs_detail',
+        aiCalls: attempts.at(-1)?.calls.length ?? 0,
+        questions: body.questions?.map((q: any) => q.questionText),
+      });
+      results.spentUsdEstimate = spentUsd;
+      fs.writeFileSync(path.join(runDir, 'results.json'), JSON.stringify(results, null, 2));
+    }
+  }
+  console.log(JSON.stringify({ intent: { total: records.length, ok: records.filter((r) => r.ok).length, refusedIdeas: records.filter((r) => r.refusedIdea) } }, null, 2));
 }
 
 // ---------------------------------------------------------------- judge
@@ -730,12 +768,13 @@ describe('prompt quality evaluation (live AI calls)', () => {
     console.log(`[eval] results in ${runDir}`);
 
     if (phases.includes('generate')) await runGeneration(runDir, results);
+    if (phases.includes('intent')) await runIntent(runDir, results);
     if (phases.includes('judge')) await runJudge(runDir, results);
     if (phases.includes('summary')) {
       const summary = summarize(results);
       fs.writeFileSync(path.join(runDir, 'summary.json'), JSON.stringify(summary, null, 2));
       console.log(JSON.stringify({ overall: summary.overall, byModel: summary.byModel, byRole: summary.byRole, judgeConsistency: summary.judgeConsistency, crossJudge: summary.crossJudge, spent: summary.spentUsdEstimate }, null, 2));
     }
-    expect(results.records.length).toBeGreaterThan(0);
+    expect(results.records.length + (results.intent?.length ?? 0)).toBeGreaterThan(0);
   });
 });

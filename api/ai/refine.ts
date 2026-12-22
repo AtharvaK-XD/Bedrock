@@ -21,6 +21,7 @@ import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
 import { buildRefineSystemPrompt, extractRefineResult } from '../_lib/aiPrompts.js';
 import { inferRoleFromDocument, stripInternalChecklist } from '../_lib/validation.js';
 import { roleKey } from '../_lib/useCaseProfiles.js';
+import { INSTRUCTION_MESSAGE, rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -63,6 +64,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ error: limitError });
   }
 
+  // "hii" is not a change request: no AI call and no quota for it (it did count for the rate limit above)
+  if (rejectedIdea(instruction, { route: 'ai/refine', requestId, startTime })) return sendNeedsDetailError(res, INSTRUCTION_MESSAGE);
+
   // Server-side usage quota (per user, or per client IP for anonymous callers); fails closed
   const quota = await reserveQuota({ bucket: 'assist', endpoint: 'ai/refine', user, ip });
   if (!quota.allowed) return sendQuotaDenied(res, quota);
@@ -78,7 +82,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   let answered = false;
   try {
-    const { text, model, truncated, usage } = await executeAiCompletion(safeContent, systemPrompt, user?.id, undefined, undefined, {
+    const { text, model, truncated, stopReason, usage } = await executeAiCompletion(safeContent, systemPrompt, user?.id, undefined, undefined, {
       // One AI budget counted from the request's arrival, so sign-in and quota time cannot push it past Vercel's 60 s
       deadlineAt: aiDeadlineFrom(startTime),
       maxOutputTokens: refineOutputBudget(currentPrompt.length),
@@ -87,7 +91,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     answered = true;
     // A rewrite cut off at the output limit would replace the user's prompt with half of one: refuse it instead
     if (truncated) {
-      const cutOff = truncatedOutputError();
+      const cutOff = truncatedOutputError(stopReason);
       cutOff.model = model; // so the failed-call trace names the model that was cut off
       throw cutOff;
     }

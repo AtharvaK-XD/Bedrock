@@ -152,9 +152,10 @@ describe('question prompts', () => {
   });
 
   it('the schema example itself is valid JSON in the shape the wizard expects', () => {
-    const example = QUESTION_OUTPUT_FORMAT.slice(QUESTION_OUTPUT_FORMAT.indexOf('['), QUESTION_OUTPUT_FORMAT.lastIndexOf(']') + 1);
+    const example = QUESTION_OUTPUT_FORMAT.slice(QUESTION_OUTPUT_FORMAT.indexOf('{'), QUESTION_OUTPUT_FORMAT.lastIndexOf('}') + 1);
     const parsed = JSON.parse(example);
-    expect(normalizeQuestions(parsed)).toEqual(parsed);
+    expect(parsed).toMatchObject({ intent: 'request', clarity: 'vague' });
+    expect(normalizeQuestions(parsed)).toEqual(parsed.questions);
   });
 
   it('the built-in fallback questions already match the contract', () => {

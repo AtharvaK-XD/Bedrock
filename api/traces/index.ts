@@ -76,7 +76,8 @@ export async function handlePurgeLogs(req: VercelRequest, res: VercelResponse) {
  * the dashboard use 'OK' / 'ERR'. Map to the dashboard's values so successful AI runs count as healthy.
  */
 function normalizeTraceStatus(status: unknown): string {
-  if (status === 'success') return 'OK';
+  // 'not_a_request': the model answered correctly that the text was no idea, so the call itself worked
+  if (status === 'success' || status === 'not_a_request') return 'OK';
   if (status === 'error') return 'ERR';
   return typeof status === 'string' && status ? status : 'OK';
 }
@@ -89,10 +90,6 @@ type TraceTotals = {
   reliability: number;
   activeModels: string[];
 };
-
-// After a "not applied" answer, skip trace_totals() for this long before checking again
-const TRACE_TOTALS_RECHECK_MS = 5 * 60 * 1000;
-let traceTotalsMissingUntil = 0;
 
 function mapTraceTotals(row: any): TraceTotals | null {
   if (!row) return null;
@@ -108,22 +105,12 @@ function mapTraceTotals(row: any): TraceTotals | null {
 }
 
 /**
- * Totals over ALL of the user's traces, computed in the database: through trace_totals() (migration 0010), or the
- * same aggregate written inline while that migration is not applied. Returns null only when the database fails, so
- * the caller can still show the dashboard with totals over the rows it already loaded.
+ * Totals over ALL of the user's traces, computed in the database. Not through trace_totals() (migration 0010), which
+ * counts 'not_a_request' as a failure. Returns null only when the database fails, so the caller can still show the
+ * dashboard with totals over the rows it already loaded.
  */
 async function readTraceTotals(sql: ReturnType<typeof getDb>, userId: string): Promise<TraceTotals | null> {
   try {
-    if (Date.now() >= traceTotalsMissingUntil) {
-      try {
-        const [row] = (await sql`SELECT * FROM trace_totals(${userId})`) as any[];
-        return mapTraceTotals(row);
-      } catch (err: any) {
-        if (err?.code !== PG_UNDEFINED_FUNCTION) throw err;
-        traceTotalsMissingUntil = Date.now() + TRACE_TOTALS_RECHECK_MS;
-        console.warn('[Traces] trace_totals() not found (migration 0010 not applied); using the inline totals query');
-      }
-    }
     const [row] = (await sql`
       SELECT
         count(*)::int AS total_inferences,
@@ -131,7 +118,7 @@ async function readTraceTotals(sql: ReturnType<typeof getDb>, userId: string): P
         coalesce(round(avg(latency_ms)), 0)::int AS avg_latency,
         coalesce(percentile_disc(0.99) WITHIN GROUP (ORDER BY latency_ms), 0)::int AS p99_latency,
         CASE WHEN count(*) = 0 THEN 100::numeric
-             ELSE round(100.0 * count(*) FILTER (WHERE status IN ('OK', 'success')) / count(*), 1) END AS reliability,
+             ELSE round(100.0 * count(*) FILTER (WHERE status IN ('OK', 'success', 'not_a_request')) / count(*), 1) END AS reliability,
         coalesce(array_agg(DISTINCT model_target) FILTER (WHERE model_target IS NOT NULL), ARRAY[]::text[]) AS active_models
       FROM "Trace" WHERE user_id = ${userId}
     `) as any[];

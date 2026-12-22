@@ -110,7 +110,7 @@ describe('AI endpoints', () => {
     it('synthesize: accepts input exactly at the limit', async () => {
       executeAiCompletion.mockResolvedValue({ text: 'short', model: 'm' });
       const res = mockRes();
-      await synthesize(mockReq({ idea: { rawText: 'a'.repeat(4000) } }), res);
+      await synthesize(mockReq({ idea: { rawText: 'chess '.repeat(667).slice(0, 4000) } }), res);
       expect(res.statusCode).toBe(200);
     });
 
@@ -271,6 +271,7 @@ describe('AI endpoints', () => {
       const good = [
         { id: 'q1', questionText: 'Which runtime?', questionType: 'single_select', options: ['Node 22', 'Bun'] },
         { id: 'q2', questionText: 'Constraints?', questionType: 'free_text' },
+        { id: 'q3', questionText: 'Who will use it?', questionType: 'free_text' },
       ];
       executeAiCompletion.mockResolvedValue({ text: JSON.stringify(good), model: 'm' });
       expect((await ask()).body).toEqual(good);
@@ -488,7 +489,7 @@ describe('AI endpoints', () => {
       it.each([
         ['synthesize', 'Wizard.synthesize', () => synthesize(mockReq({ idea: { rawText: 'an idea' } }), mockRes())],
         ['synthesize stream', 'Wizard.synthesize', () => synthesize(mockReq({ idea: { rawText: 'an idea' }, stream: true }), mockRes())],
-        ['refine', 'RefineModal.refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes())],
+        ['refine', 'RefineModal.refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes())],
         ['test', 'Tester.test', () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes())],
         ['generate-questions', 'Wizard.generateQuestions', () => generateQuestions(mockReq({ ideaText: 'an idea' }), mockRes())],
       ])('%s', async (_name, nodeOrigin, call) => {
@@ -510,7 +511,7 @@ describe('AI endpoints', () => {
       it('an unexpected error with no model is still stored, as "unavailable"', async () => {
         signIn();
         executeAiCompletion.mockRejectedValue(new Error('something broke'));
-        await refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes());
+        await refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes());
         expect(traces()[0]).toMatchObject({ modelTarget: 'unavailable', status: 'error' });
       });
 
@@ -527,7 +528,7 @@ describe('AI endpoints', () => {
         signIn();
         executeAiCompletion.mockResolvedValue({ text: '<updated_prompt>half', model: 'Groq GPT-OSS 120B (openai/gpt-oss-120b)', truncated: true });
         const res = mockRes();
-        await refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), res);
+        await refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), res);
         expect(res.statusCode).toBe(422);
         expect(traces()).toEqual([expect.objectContaining({ modelTarget: 'Groq GPT-OSS 120B (openai/gpt-oss-120b)', status: 'error' })]);
       });
@@ -547,7 +548,7 @@ describe('AI endpoints', () => {
 
       it.each([
         ['synthesize stream', () => synthesize(mockReq({ idea: { rawText: 'an idea' }, stream: true }), mockRes())],
-        ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes())],
+        ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes())],
         ['test', () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes())],
         ['generate-questions', () => generateQuestions(mockReq({ ideaText: 'an idea' }), mockRes())],
       ])('%s', async (_name, call) => {
@@ -574,7 +575,7 @@ describe('AI endpoints', () => {
     describe('when the client disconnects', () => {
       it.each([
         ['synthesize', () => synthesize(mockReq({ idea: { rawText: 'an idea' } }), mockRes())],
-        ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes())],
+        ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes())],
         ['test', () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes())],
         ['generate-questions', () => generateQuestions(mockReq({ ideaText: 'an idea' }), mockRes())],
       ])('%s: no error trace, no refund, logged as "aborted" (not "error")', async (route, call) => {
@@ -600,7 +601,7 @@ describe('AI endpoints', () => {
       it.each([
         ['synthesize', () => synthesize(mockReq({ idea: { rawText: 'an idea' } }), mockRes())],
         ['synthesize stream', () => synthesize(mockReq({ idea: { rawText: 'an idea' }, stream: true }), mockRes())],
-        ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes())],
+        ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes())],
         ['test', () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes())],
         ['generate-questions', () => generateQuestions(mockReq({ ideaText: 'an idea' }), mockRes())],
       ])('%s passes a cancel signal to the AI call', async (_name, call) => {
@@ -653,13 +654,14 @@ describe('AI endpoints', () => {
     const good = [
       { question: 'Which lighting mood do you want?', type: 'single_select', options: ['Golden hour', 'Neon noir'] },
       { question: 'Which lens and framing should it use?', type: 'single_select', options: ['35mm wide', '85mm portrait'] },
+      { question: 'What is in the background?', type: 'free_text' },
     ];
 
     it('shows good questions, and falls back (no refund, error trace) when one is too short to mean anything', async () => {
       signIn();
       answer(good);
       const ok = await ask({ ideaText: 'a lighthouse keeper at dusk', targetType: 'image-prompt' });
-      expect(ok.body.map((x: any) => x.questionText)).toEqual(['Which lighting mood do you want?', 'Which lens and framing should it use?']);
+      expect(ok.body.map((x: any) => x.questionText)).toEqual(['Which lighting mood do you want?', 'Which lens and framing should it use?', 'What is in the background?']);
 
       answer([good[0], { question: 'Why?', type: 'free_text' }]);
       const short = await ask({ ideaText: 'a lighthouse keeper at dusk', targetType: 'image-prompt' });
@@ -673,6 +675,7 @@ describe('AI endpoints', () => {
       const coding = [
         { question: 'Which React version should the scene use?', type: 'free_text' },
         { question: 'Which lighting mood do you want?', type: 'free_text' },
+        { question: 'What is in the background?', type: 'free_text' },
       ];
       answer(coding);
       const image = await ask({ ideaText: 'a lighthouse keeper at dusk', targetType: 'image-prompt' });
@@ -681,7 +684,7 @@ describe('AI endpoints', () => {
       expect(video.body).toEqual(getUseCaseProfile('video-generation').fallbackQuestions);
 
       // the same questions are fine for a coding profile, and for a media idea that really is about React code
-      expect((await ask({ ideaText: 'a todo app', targetType: 'coding-agent' })).body.map((x: any) => x.id)).toEqual(['q1', 'q2']);
+      expect((await ask({ ideaText: 'a todo app', targetType: 'coding-agent' })).body.map((x: any) => x.id)).toEqual(['q1', 'q2', 'q3']);
       expect((await ask({ ideaText: 'a react component library demo reel', targetType: 'image-prompt' })).body[0].questionText).toContain('React');
     });
 
@@ -702,7 +705,7 @@ describe('AI endpoints', () => {
       executeAiCompletion.mockResolvedValue({ text: 'ok', model: 'm' });
       for (const call of [
         () => synthesize(mockReq({ idea: { rawText: 'an idea' } }), mockRes()),
-        () => refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes()),
+        () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes()),
         () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes()),
         () => generateQuestions(mockReq({ ideaText: 'an idea' }), mockRes()),
       ]) {
@@ -716,12 +719,12 @@ describe('AI endpoints', () => {
     it('a guest or signed-out caller is never paid', async () => {
       executeAiCompletion.mockResolvedValue({ text: 'ok', model: 'm' });
       authenticateRequest.mockResolvedValue({ ...signedInUser, subscriptionTier: 'pro', isGuest: true });
-      await refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes());
+      await refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes());
       const userCall1 = enforceRateLimit.mock.calls.find(c => c[2] !== 'aiGate');
       expect(userCall1?.[4]).toBe(false);
       enforceRateLimit.mockClear();
       authenticateRequest.mockResolvedValue(null);
-      await refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes());
+      await refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes());
       const userCall2 = enforceRateLimit.mock.calls.find(c => c[2] !== 'aiGate');
       expect(userCall2?.[4]).toBe(false);
     });

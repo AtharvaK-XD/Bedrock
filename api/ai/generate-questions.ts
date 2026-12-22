@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { authenticateRequest } from '../_lib/auth.js';
 import { sanitizeAndDelimitPrompt, checkPromptInjection, reserveQuota, releaseQuota, sendQuotaDenied, recordExecutionTrace } from '../_lib/security.js';
-import { executeAiCompletion, AI_OUTPUT_BUDGET, tokensForTrace, QuestionOutput } from '../_lib/ai.js';
+import { executeAiCompletion, AI_OUTPUT_BUDGET, tokensForTrace, type QuestionOutput } from '../_lib/ai.js';
 import {
   INPUT_LIMITS,
   readTextField,
@@ -17,9 +17,27 @@ import {
   afterResponse,
 } from '../_lib/aiHttp.js';
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
-import { getUseCaseProfile, classifyUseCase, normalizeQuestions } from '../_lib/useCaseProfiles.js';
+import { getUseCaseProfile, suggestProfile, parseQuestionReply, type QuestionReply } from '../_lib/useCaseProfiles.js';
+import { ALWAYS_ASK_RULE, FORCED_REQUEST_RULE } from '../_lib/questionPrompts.js';
 import { checkQuestionQuality } from '../_lib/validation.js';
+import { needsDetailAnswer, rejectedIdea, sendNeedsDetailError, type NeedsDetailReason } from '../_lib/ideaGate.js';
 
+/** Fewest questions that make a usable step, and the most that are shown, by how clear the idea already is. */
+const QUESTION_COUNT: Record<QuestionReply['clarity'], { min: number; max: number }> = {
+  vague: { min: 2, max: 4 },
+  partial: { min: 1, max: 3 },
+  clear: { min: 0, max: 1 },
+};
+/** Clients from before responseVersion 2 always show a question step; shorter lists are filled up with built-in ones. */
+const OLD_CLIENT_MIN_QUESTIONS = 3;
+
+/**
+ * POST { ideaText, targetType, responseVersion?, force? }
+ *
+ * responseVersion 2 answers 200 with { status: 'questions', clarity, questions, suggestedProfile? } or
+ * { status: 'needs_detail', reason, message, examples, canOverride }. `force: true` ("Continue anyway") overrules the
+ * AI's "this is not a request", never the fixed check. Older clients get a plain list of 3 to 4 questions, or 422.
+ */
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -55,6 +73,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ error: limitError });
   }
 
+  const isV2 = body.responseVersion === 2;
+  const force = body.force === true;
+  const profile = getUseCaseProfile(targetType);
+  const sendNeedsDetail = (reason: NeedsDetailReason) =>
+    isV2 ? res.status(200).json(needsDetailAnswer(reason, profile.id)) : sendNeedsDetailError(res);
+
+  // Greetings, "test", keyboard mashing: no AI call and no quota (they did count for the rate limits above)
+  const junk = rejectedIdea(ideaText, { route: 'ai/generate-questions', requestId, startTime });
+  if (junk) return sendNeedsDetail(junk);
+
   // Server-side usage quota (per user, or per client IP for anonymous callers); fails closed
   const quota = await reserveQuota({ bucket: 'assist', endpoint: 'ai/generate-questions', user, ip });
   if (!quota.allowed) return sendQuotaDenied(res, quota);
@@ -62,13 +90,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Security: Check for prompt injection
   checkPromptInjection(ideaText, user?.id, ip);
 
-  const profile = getUseCaseProfile(targetType);
-  const classification = classifyUseCase(ideaText, targetType);
-  const systemPrompt = profile.questionPrompt;
+  const suggestedProfile = suggestProfile(ideaText, targetType);
+  const sendQuestions = (clarity: QuestionReply['clarity'], questions: QuestionOutput[]) =>
+    res.status(200).json(isV2 ? { status: 'questions', clarity, questions, ...(suggestedProfile ? { suggestedProfile } : {}) } : questions);
 
-  const safePrompt = sanitizeAndDelimitPrompt(
-    `Selected Profile: ${profile.name} (${profile.tag})\nConfirmed: ${classification.isConfirmed}\n\nProject Idea: ${ideaText}`
-  );
+  const systemPrompt = [profile.questionPrompt, force ? FORCED_REQUEST_RULE : '', isV2 ? '' : ALWAYS_ASK_RULE].filter(Boolean).join('\n\n');
+  const safePrompt = sanitizeAndDelimitPrompt(`Selected Profile: ${profile.name}\n\nProject Idea: ${ideaText}`);
 
   // Known once the model has answered, so a failure after that (unusable answer) is stored with its model
   let answeredBy: string | undefined;
@@ -81,17 +108,42 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
     answeredBy = model;
 
-    // Clean JSON response (strip markdown wrappers if any)
-    const jsonMatch = text.match(/\[\s*\{[\s\S]*\}\s*\]/);
-    const jsonStr = jsonMatch ? jsonMatch[0] : text.trim();
-    // Models name the keys their own way ("question", "type"): repair them so no card renders blank
-    const questions: QuestionOutput[] = normalizeQuestions(JSON.parse(jsonStr));
+    // One call decides and asks. The answer is checked, never trusted: the user's text may have steered it.
+    const reply = parseQuestionReply(text);
+
+    if (reply.intent === 'not_a_request' && !force) {
+      // The model answered (a paid call), so the quota unit stays used
+      if (user?.id) {
+        afterResponse(recordExecutionTrace({
+          userId: user.id,
+          nodeOrigin: 'Wizard.generateQuestions',
+          modelTarget: model,
+          tokensUsed: tokensForTrace(usage, 400),
+          latencyMs: Date.now() - startTime,
+          status: 'not_a_request',
+        }));
+      }
+      logAiRequest({ route: 'ai/generate-questions', requestId, outcome: 'rejected_input', code: 'not_a_request', latencyMs: Date.now() - startTime, model, ...usageFields(usage) });
+      return sendNeedsDetail('not_a_request');
+    }
+
+    const clarity = force ? 'vague' : reply.clarity;
+    const { min, max } = QUESTION_COUNT[clarity];
+    let questions: QuestionOutput[] = isV2 ? reply.questions.slice(0, max) : reply.questions;
     // Not enough questions with real text, coding terms in an image/video profile, or chatty filler:
     // the built-in questions are better than a bad set, so this takes the same path as unparsable output
-    const problems = checkQuestionQuality(questions, profile.id, ideaText);
+    let problems = checkQuestionQuality(questions, profile.id, ideaText, min);
+    if (clarity === 'clear' && problems.length > 0) {
+      // For a clear idea no question is better than the general built-in ones
+      questions = [];
+      problems = [];
+    }
     if (problems.length > 0) {
       console.warn(`[GenerateQuestions] Questions rejected (${problems.length}): ${problems.slice(0, 5).join('; ')}`);
       throw Object.assign(new Error(`Questions failed the quality check (${problems.length} problems)`), { code: 'QUESTIONS_UNUSABLE' });
+    }
+    if (!isV2 && questions.length < OLD_CLIENT_MIN_QUESTIONS) {
+      questions = [...questions, ...profile.fallbackQuestions].slice(0, OLD_CLIENT_MIN_QUESTIONS);
     }
 
     if (user?.id) {
@@ -107,7 +159,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     logAiRequest({ route: 'ai/generate-questions', requestId, outcome: 'success', latencyMs: Date.now() - startTime, model, ...usageFields(usage) });
-    return res.status(200).json(questions);
+    return sendQuestions(clarity, questions);
   } catch (err: any) {
     // 'fallback' when the built-in questions are sent instead, 'aborted' when the user already left
     const aborted = failureOutcome(err) === 'aborted';
@@ -116,9 +168,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // its unit: otherwise repeating such a request would run paid model calls for free.
       if (!answeredBy) await releaseQuota(quota);
       afterResponse(recordAiFailureTrace({ userId: user?.id, nodeOrigin: 'Wizard.generateQuestions', err, latencyMs: Date.now() - startTime, model: answeredBy }));
-      console.error('[GenerateQuestions] Error:', err);
+      console.error('[GenerateQuestions] Error:', err?.code || err?.message || 'unknown');
     }
     logAiRequest({ route: 'ai/generate-questions', requestId, outcome: aborted ? 'aborted' : 'fallback', latencyMs: Date.now() - startTime, code: err?.code });
-    return res.status(200).json(profile.fallbackQuestions);
+    return sendQuestions('vague', profile.fallbackQuestions);
   }
 }
