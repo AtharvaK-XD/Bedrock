@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { authenticateRequest } from '../_lib/auth.js';
 import { sanitizeAndDelimitPrompt, checkPromptInjection, reserveQuota, releaseQuota, sendQuotaDenied, recordExecutionTrace } from '../_lib/security.js';
-import { executeAiCompletion, refineOutputBudget, truncatedOutputError, tokensForTrace } from '../_lib/ai.js';
+import { type TokenUsage, executeAiCompletion, refineOutputBudget, truncatedOutputError, tokensForTrace } from '../_lib/ai.js';
 import {
   INPUT_LIMITS,
   readTextField,
@@ -21,7 +21,8 @@ import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
 import { buildRefineSystemPrompt, extractRefineResult } from '../_lib/aiPrompts.js';
 import { inferRoleFromDocument, stripInternalChecklist } from '../_lib/validation.js';
 import { roleKey } from '../_lib/useCaseProfiles.js';
-import { INSTRUCTION_MESSAGE, rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
+import { INSTRUCTION_MESSAGE, recordRefusal, rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
+import { readMarker, type MarkerReason } from '../_lib/contentRules.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -65,7 +66,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   // "hii" is not a change request: no AI call and no quota for it (it did count for the rate limit above)
-  if (rejectedIdea(instruction, { route: 'ai/refine', requestId, startTime })) return sendNeedsDetailError(res, INSTRUCTION_MESSAGE);
+  const junk = rejectedIdea(instruction, { route: 'ai/refine', requestId, startTime });
+  if (junk) return sendNeedsDetailError(res, junk, INSTRUCTION_MESSAGE);
 
   // Server-side usage quota (per user, or per client IP for anonymous callers); fails closed
   const quota = await reserveQuota({ bucket: 'assist', endpoint: 'ai/refine', user, ip });
@@ -80,6 +82,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const payload = `EXISTING PROMPT:\n${currentPrompt}\n\nREFINEMENT INSTRUCTION:\n${instruction}`;
   const safeContent = sanitizeAndDelimitPrompt(payload);
 
+  // No document is sent back, so the client keeps the one it has
+  const refuse = (reason: MarkerReason, model?: string, usage?: TokenUsage) => {
+    recordRefusal(reason, { route: 'ai/refine', nodeOrigin: 'RefineModal.refine', requestId, startTime, ip, userId: user?.id, model, usage });
+    return sendNeedsDetailError(res, reason, reason === 'not_a_request' ? INSTRUCTION_MESSAGE : undefined);
+  };
+
   let answered = false;
   try {
     const { text, model, truncated, stopReason, usage } = await executeAiCompletion(safeContent, systemPrompt, user?.id, undefined, undefined, {
@@ -89,6 +97,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       signal: clientAbortSignal(res),
     });
     answered = true;
+    const marker = readMarker(text);
+    if (marker) return refuse(marker, model, usage);
     // A rewrite cut off at the output limit would replace the user's prompt with half of one: refuse it instead
     if (truncated) {
       const cutOff = truncatedOutputError(stopReason);
@@ -96,6 +106,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       throw cutOff;
     }
     const extracted = extractRefineResult(text, currentPrompt, instruction);
+    // The marker inside the answer's own tags. Only alone: the user's document may contain these words.
+    const tagged = [extracted.updatedMarkdown, extracted.summary].find((part) => !part.trim().includes('\n') && readMarker(part));
+    if (tagged) return refuse(readMarker(tagged)!, model, usage);
     // Same clean-up as a synthesized document: never hand back Bedrock's internal self-audit checklist
     extracted.updatedMarkdown = stripInternalChecklist(extracted.updatedMarkdown);
 
@@ -118,6 +131,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       modelTarget: model,
     });
   } catch (err: any) {
+    // Two providers' safety filters blocked the text
+    if (err?.code === 'AI_CONTENT_BLOCKED') return refuse('not_allowed', err.model);
     const outcome = failureOutcome(err);
     if (outcome === 'error') {
       // Refund only when no provider answered. An answer that was paid for but unusable (cut off, rejected) keeps

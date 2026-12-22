@@ -399,8 +399,8 @@ export async function recordExecutionTrace(params: {
   modelTarget: string;
   tokensUsed: number;
   latencyMs: number;
-  /** 'not_a_request': the AI answered, and said the text is no idea (neither a success nor a fault) */
-  status: 'success' | 'error' | 'not_a_request';
+  /** The last three: the AI answered, and refused the text (neither a success nor a fault). See recordRefusal. */
+  status: 'success' | 'error' | 'not_a_request' | 'off_topic' | 'not_allowed';
 }) {
   try {
     const sql = getDb();

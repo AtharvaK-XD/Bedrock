@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { authenticateRequest } from '../_lib/auth.js';
 import { sanitizeAndDelimitPrompt, checkPromptInjection, reserveQuota, releaseQuota, sendQuotaDenied, recordExecutionTrace } from '../_lib/security.js';
-import { executeAiCompletion, AI_OUTPUT_BUDGET, sumUsage, tokensForTrace } from '../_lib/ai.js';
+import { executeAiCompletion, AI_OUTPUT_BUDGET, sumUsage, tokensForTrace, type TokenUsage } from '../_lib/ai.js';
 import {
   INPUT_LIMITS,
   readTextField,
@@ -23,7 +23,8 @@ import { buildSynthesisSystemPrompt, FINAL_INTEGRITY_CHECK } from '../_lib/aiPro
 import { getUseCaseProfile, validatePromptAgainstForbiddenTerms } from '../_lib/useCaseProfiles.js';
 import { validateSynthesisOutput, buildRepairMessage, sanitizePromptOutput } from '../_lib/validation.js';
 import { getGroundedFacts } from '../_lib/ragGrounding.js';
-import { rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
+import { recordRefusal, rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
+import { createMarkerGuard, readMarker, SAFETY_ANSWER_RULE } from '../_lib/contentRules.js';
 
 /** A repair retry is only worth starting if this much of the request budget is left. */
 const REPAIR_MIN_REMAINING_MS = 15_000;
@@ -170,7 +171,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   // Calling this route directly must not get around the check of the question step: no AI call and no quota for "hii"
-  if (rejectedIdea(rawIdea, { route: 'ai/synthesize', requestId, startTime })) return sendNeedsDetailError(res);
+  const junk = rejectedIdea(rawIdea, { route: 'ai/synthesize', requestId, startTime });
+  if (junk) return sendNeedsDetailError(res, junk);
 
   // Server-side usage quota (per user, or per client IP for anonymous callers); fails closed
   const quota = await reserveQuota({ bucket: 'generation', endpoint: 'ai/synthesize', user, ip });
@@ -187,7 +189,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const ragFacts = getGroundedFacts(rawIdea, targetType);
   const ragSection = ragFacts.groundedFactsBlock ? `\n\n${ragFacts.groundedFactsBlock}` : '';
-  const systemPrompt = `${buildSynthesisSystemPrompt(targetType)}\n\n### USE CASE DIRECTIVE: ${profile.name.toUpperCase()}\n${profile.synthesisPrompt}${ragSection}\n\nForbidden terms and anti-patterns (never use or recommend them in the document; a code term such as "any" means the TypeScript type, not the ordinary word):\n${profile.forbiddenTerms.map(t => `- "${t}"`).join('\n')}\n\n${FINAL_INTEGRITY_CHECK}`;
+  const systemPrompt = `${buildSynthesisSystemPrompt(targetType)}\n\n### USE CASE DIRECTIVE: ${profile.name.toUpperCase()}\n${profile.synthesisPrompt}${ragSection}\n\nForbidden terms and anti-patterns (never use or recommend them in the document; a code term such as "any" means the TypeScript type, not the ordinary word):\n${profile.forbiddenTerms.map(t => `- "${t}"`).join('\n')}\n\n${FINAL_INTEGRITY_CHECK}\n\n${SAFETY_ANSWER_RULE}`;
 
   const userContent = sanitizeAndDelimitPrompt(`Concept: ${rawIdea}\nTarget Type: ${profile.name} (${profile.id})${clarificationContext}`);
 
@@ -198,30 +200,47 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Stops the paid provider call when the user closes the tab or cancels
   const signal = clientAbortSignal(res);
 
+  // The rule for "not_a_request" (no change to a prompt) is only in the refine prompt, so here it means no document either
+  const refuse = (reason: 'not_allowed' | 'needs_support' | 'not_a_request', model?: string, usage?: TokenUsage) => {
+    recordRefusal(reason, { route: 'ai/synthesize', nodeOrigin: 'Wizard.synthesize', requestId, startTime, ip, userId: user?.id, model, usage, stream: wantsStream });
+    return sendNeedsDetailError(res, reason);
+  };
+  // Opened as late as possible: a refusal must be an ordinary 422. After a 200, the desktop app would take it for a
+  // server fault and send the text to the user's own provider.
+  const openStream = () => {
+    if (res.headersSent) return;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+  };
+
   let answered = false;
   try {
     if (wantsStream) {
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        'Connection': 'keep-alive',
-        'X-Accel-Buffering': 'no',
+      const guard = createMarkerGuard((token) => {
+        openStream();
+        res.write(`data: ${JSON.stringify({ token })}\n\n`);
+        if (typeof (res as any).flush === 'function') {
+          (res as any).flush();
+        }
       });
 
       const { text, model, truncated, stopReason, usage } = await executeAiCompletion(
         userContent,
         systemPrompt,
         user?.id,
-        (token) => {
-          res.write(`data: ${JSON.stringify({ token })}\n\n`);
-          if (typeof (res as any).flush === 'function') {
-            (res as any).flush();
-          }
-        },
+        (token) => guard.push(token),
         profile.temperature,
         { deadlineAt, maxOutputTokens: AI_OUTPUT_BUDGET.synthesize, signal }
       );
       answered = true;
+      const marker = readMarker(text);
+      if (marker && !res.headersSent) return refuse(marker, model, usage);
+      guard.flush();
+      openStream();
 
       // The tokens are already with the client, so a stream cannot be repaired here;
       // run the same checks as the JSON path and report them in the final event.
@@ -274,6 +293,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       { deadlineAt, maxOutputTokens: AI_OUTPUT_BUDGET.synthesize, signal }
     );
     answered = true;
+    const marker = readMarker(text);
+    if (marker) return refuse(marker, model, usage);
 
     // A repair call is paid too, so the trace counts both calls
     let totalUsage = usage;
@@ -353,6 +374,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       },
     });
   } catch (err: any) {
+    // Two providers' safety filters blocked the text (only possible before anything was sent)
+    if (err?.code === 'AI_CONTENT_BLOCKED' && !res.headersSent) return refuse('not_allowed', err.model);
     const outcome = failureOutcome(err);
     // A user who left keeps their quota decision as is (refunding it would make "start and cancel" free)
     if (outcome === 'error') {
@@ -363,6 +386,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       console.error('[Synthesize] Error:', err);
     }
     logAiRequest({ route: 'ai/synthesize', requestId, outcome, latencyMs: Date.now() - startTime, code: err?.code, stream: wantsStream });
+    // Clients that asked for a stream get other failures as an event, as before
+    if (wantsStream && outcome === 'error') openStream();
     return sendAiFailure(res, err, 'Prompt synthesis failed on server', requestId);
   }
 }

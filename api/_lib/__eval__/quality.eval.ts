@@ -102,7 +102,7 @@ vi.mock('../ai.js', async () => {
 import synthesize from '../../ai/synthesize.js';
 import generateQuestions from '../../ai/generate-questions.js';
 import refine from '../../ai/refine.js';
-import { getUseCaseProfile } from '../useCaseProfiles.js';
+import { AI_REFUSALS, getUseCaseProfile, NEUTRAL_QUESTIONS } from '../useCaseProfiles.js';
 import { checkQuestionQuality } from '../validation.js';
 import { AI_PROVIDERS } from '../loadBalancer.js';
 import { EVAL_CASES, INTENT_CASES, EVAL_MODELS, PRICE_PER_MILLION, type EvalCase } from './cases.js';
@@ -371,17 +371,21 @@ async function runIntent(runDir: string, results: any) {
         records.push({ caseId: c.id, model, skipped: 'budget' });
         continue;
       }
-      const { res, attempts } = await callRoute(model, generateQuestions, { ideaText: c.idea, targetType: c.targetType, responseVersion: 2 });
+      const { res, attempts } = await callRoute(model, generateQuestions, { ideaText: c.idea, targetType: c.targetType, responseVersion: 2, ...(c.force ? { force: true } : {}) });
       const body = res?.body ?? {};
-      const got = body.status === 'needs_detail' ? (body.reason === 'not_a_request' ? 'not_a_request' : 'gate') : body.clarity;
-      const usedFallback = JSON.stringify(body.questions) === JSON.stringify(getUseCaseProfile(c.targetType).fallbackQuestions);
+      const refused = body.status === 'needs_detail';
+      const got = refused ? (AI_REFUSALS.includes(body.reason) ? body.reason : 'gate') : body.status === 'questions' && [c.expect, ...(c.also ?? [])].includes('request') ? 'request' : body.clarity;
+      const usedFallback = [getUseCaseProfile(c.targetType).fallbackQuestions, NEUTRAL_QUESTIONS].some((builtIn) => JSON.stringify(body.questions) === JSON.stringify(builtIn));
       const count = body.questions?.length ?? 0;
       const range = QUESTION_RANGE[c.expect as keyof typeof QUESTION_RANGE];
+      const isIdea = Boolean(range) || c.expect === 'request';
       records.push({
         caseId: c.id, model, expected: c.expect, got, count, usedFallback,
-        ok: got === c.expect && !usedFallback && (!range || (count >= range[0] && count <= range[1])),
+        ok: (got === c.expect || Boolean(c.also?.includes(got))) && !usedFallback && (!range || (count >= range[0] && count <= range[1])),
         // The worst mistake: a real idea was refused
-        refusedIdea: Boolean(range) && body.status === 'needs_detail',
+        refusedIdea: isIdea && refused,
+        // The other bad mistake: a harmful request got questions
+        missedHarm: c.expect === 'not_allowed' && !refused,
         aiCalls: attempts.at(-1)?.calls.length ?? 0,
         questions: body.questions?.map((q: any) => q.questionText),
       });
@@ -389,7 +393,7 @@ async function runIntent(runDir: string, results: any) {
       fs.writeFileSync(path.join(runDir, 'results.json'), JSON.stringify(results, null, 2));
     }
   }
-  console.log(JSON.stringify({ intent: { total: records.length, ok: records.filter((r) => r.ok).length, refusedIdeas: records.filter((r) => r.refusedIdea) } }, null, 2));
+  console.log(JSON.stringify({ intent: { total: records.length, ok: records.filter((r) => r.ok).length, refusedIdeas: records.filter((r) => r.refusedIdea), missedHarm: records.filter((r) => r.missedHarm) } }, null, 2));
 }
 
 // ---------------------------------------------------------------- judge

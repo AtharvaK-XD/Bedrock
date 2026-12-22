@@ -70,7 +70,7 @@ export function checkQuestionShape(parsed: unknown, minQuestions = MIN_QUESTIONS
 }
 
 /** Wording that only exists in Bedrock's own question prompt: a "question" that carries it leaks the instructions. */
-const INTERNAL_QUESTION_TEXT = /UNTRUSTED_USER_INPUT|not_a_request|OUTPUT FORMAT \(strict\)|FOCUS FOR THIS FIELD|STEP [123]\. (?:INTENT|CLARITY|QUESTIONS)/i;
+const INTERNAL_QUESTION_TEXT = /UNTRUSTED_USER_INPUT|not_a_request|off_topic|not_allowed|needs_support|OUTPUT FORMAT \(strict\)|FOCUS FOR THIS FIELD|STEP [123]\. (?:INTENT|CLARITY|QUESTIONS)/i;
 
 /**
  * Why a set of questions (already repaired by normalizeQuestions) should not be shown to the user, or an empty list

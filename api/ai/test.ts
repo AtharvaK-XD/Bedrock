@@ -21,6 +21,7 @@ import {
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
 import { BEDROCK_UNIVERSAL_GUARDRAILS, resolveDomainGuardrails } from '../_lib/aiPrompts.js';
 import { JSON_ANSWER_INSTRUCTION, parseAiJson } from '../_lib/workflowAi.js';
+import { recordRefusal, sendNeedsDetailError } from '../_lib/ideaGate.js';
 
 /** Optional `responseFormat: 'json'` (Branching v2): extra fields on the answer, nothing else changes. */
 function jsonFields(wantsJson: boolean, text: string): { json?: unknown; jsonError?: string } {
@@ -179,6 +180,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ...jsonFields(wantsJson, text),
     });
   } catch (err: any) {
+    // Two providers' safety filters blocked the text. The unit stays used, so trying again and again is not free.
+    if (err?.code === 'AI_CONTENT_BLOCKED') {
+      recordRefusal('not_allowed', { route: 'ai/test', nodeOrigin: 'Tester.test', requestId, startTime, ip, userId: user?.id, model: err.model, stream: wantsStream });
+      return res.headersSent ? sendAiFailure(res, err, 'Prompt test execution failed', requestId) : sendNeedsDetailError(res, 'not_allowed');
+    }
     const outcome = failureOutcome(err);
     if (outcome === 'error') {
       // Refund only when no provider answered. An answer that was paid for but unusable (cut off, rejected) keeps

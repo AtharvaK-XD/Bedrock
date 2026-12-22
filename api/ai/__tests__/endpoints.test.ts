@@ -34,7 +34,7 @@ import refine from '../refine.js';
 import testEndpoint from '../test.js';
 import generateQuestions from '../generate-questions.js';
 import { AiCompletionError } from '../../_lib/ai.js';
-import { getUseCaseProfile } from '../../_lib/useCaseProfiles.js';
+import { NEUTRAL_QUESTIONS, getUseCaseProfile } from '../../_lib/useCaseProfiles.js';
 
 function mockReq(body: Record<string, unknown>, headers: Record<string, string> = {}) {
   return { method: 'POST', body, query: {}, headers } as any;
@@ -292,7 +292,8 @@ describe('AI endpoints', () => {
         executeAiCompletion.mockResolvedValue({ text, model: 'm' });
         const res = await ask();
         expect(res.statusCode).toBe(200);
-        expect(res.body).toEqual(profile.fallbackQuestions);
+        // A plain sentence may be a refusal: then the neutral questions, not the specialised ones
+        expect(res.body).toEqual(text.startsWith('Sorry') ? NEUTRAL_QUESTIONS : profile.fallbackQuestions);
         // Refunding here made "ask again until the answer is rejected" an endless run of free paid model calls
         expect(releaseQuota).not.toHaveBeenCalled();
       }

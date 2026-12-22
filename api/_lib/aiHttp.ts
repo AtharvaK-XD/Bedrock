@@ -225,7 +225,7 @@ export function sendAiFailure(res: VercelResponse, err: unknown, errorTitle: str
     res.setHeader('Retry-After', String(AI_BUSY_RETRY_AFTER_SECONDS));
     return res.status(503).json(payload);
   }
-  // The input was too big to finish within the output limit: the user can fix it, so not a server error
-  if (code === 'AI_OUTPUT_TRUNCATED') return res.status(422).json(payload);
+  // Too big to finish within the output limit, or refused content: caused by the text, so not a server error
+  if (code === 'AI_OUTPUT_TRUNCATED' || code === 'AI_CONTENT_BLOCKED') return res.status(422).json(payload);
   return res.status(500).json(payload);
 }
