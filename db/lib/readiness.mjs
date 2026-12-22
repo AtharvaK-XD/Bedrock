@@ -87,6 +87,15 @@ export async function collectReadiness(sql, { dir }) {
   }
   if (me.name !== 'bedrock_app' && !me.powerful) out.notes.push(`This connection is the role "${me.name}", not bedrock_app.`);
 
+  // ---- accounts whose data id is not their Clerk id (linked by email): Clerk's "user.deleted" message cannot find them
+  if ((await sql.query(`SELECT to_regclass('public."User"') IS NOT NULL AS ok`))[0].ok) {
+    const [{ n }] = await sql.query(`SELECT count(*) AS n FROM "User" WHERE id NOT LIKE 'user\\_%'`);
+    out.linkedAccounts = Number(n);
+    if (out.linkedAccounts > 0) {
+      out.notes.push(`${out.linkedAccounts} account(s) have a data id that is not a Clerk id. Deleting such a person in the Clerk dashboard does NOT erase their data; "delete my account" in the app does (db/RUNBOOK.md section 6).`);
+    }
+  }
+
   // ---- invalid indexes (an interrupted CONCURRENTLY build)
   const invalid = await sql.query(`SELECT c.relname FROM pg_index x JOIN pg_class c ON c.oid = x.indexrelid WHERE NOT x.indisvalid`);
   if (invalid.length) out.problems.push(`${invalid.length} INVALID index(es): ${invalid.map((r) => r.relname).join(', ')} (run that migration's down, then up).`);

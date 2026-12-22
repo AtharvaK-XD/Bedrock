@@ -65,6 +65,8 @@ The API refuses AI calls when `reserve_quota()` errors (it fails closed, on purp
 1. `node db/check-schema.mjs` -> `security_logs`, `traces` counts.
 2. Run the cleanup by hand as often as needed: `SELECT * FROM purge_old_logs();` (5,000 old rows per call; it only
    removes rows past their keep time: quota rows > 1 day, quota log lines > 1 day, other logs and traces > 90 days).
+   It does NOT touch Branching run records: for those run the `runs_purge` statement in `db/PAGING.md` until it deletes
+   fewer than 5,000 rows. `node db/stats.mjs` shows `workflowRuns` under "past their keep time".
 3. If new rows are the problem (not old ones), the fix is in the API / rate limits: tell the Backend session.
 
 ## 5. Error messages from the database and what they mean
@@ -92,10 +94,16 @@ The API refuses AI calls when `reserve_quota()` errors (it fails closed, on purp
 2. It removes the account, prompts, workflows, usage records, usage-limit rows and idempotency keys in one step and returns the counts.
 3. Security log rows stay, WITHOUT the account id, until the 90-day cleanup. Their text can still contain the id: say so in the privacy policy.
 4. Orders (migration 0019): the account's UNPAID orders are deleted; PAID orders are KEPT with the link to the person removed
-   (order id, payment id, amount, dates stay: tax and audit rules usually require it; confirm the period with your accountant).
+   (record id, order id, payment id, signature, amount, currency, status, plan and dates stay: tax and audit rules usually require it; confirm the period with your accountant).
    Razorpay's dashboard also keeps the account id in the order notes: that is outside this database; mention it in the privacy policy.
+   So these rows are "kept without the account link", NOT anonymous: do not call them anonymized.
 5. If it stops with `OTHER_RECORDS`, another table (outside this plan) still holds records for that account; nothing was deleted. Decide with Atharva what happens to those records, then run it again.
 6. Deleting the person in Clerk is separate (Clerk dashboard or API).
+7. Accounts linked by email can have a data id that is not their Clerk id. Deleting such a person in the Clerk dashboard
+   erases NOTHING here (the webhook only knows the Clerk id and answers 200). `node db/readiness.mjs` prints how many
+   such accounts exist. For them: look up the row by email, then run step 1 with that row's id.
+8. A payment that arrives after the erasure is not applied (`PAYMENT_NOT_APPLIED` in the logs, Razorpay does not retry):
+   refund it by hand in Razorpay.
 
 ## 7. Regular checks
 - Before each release that changes the database: Neon snapshot branch `pre-<release>-<date>` (README step 0).
@@ -134,3 +142,39 @@ Only if the tables themselves must go:
    that needs Atharva's explicit approval and a Neon branch/snapshot taken just before.
 3. After `down`, run `node db/migrate.mjs roles --yes --host <host>` again (the tool reminds you). Then
    `node db/check-schema.mjs` lists the 0021 items as missing: expected after a rollback, not a new problem.
+
+## 9. Payments taken while the database was behind the code (0020 or `roles` missing)
+Signs: `PLAN_EXPIRY_COLUMN_MISSING` in the Vercel logs, or a customer who paid and is still on the free plan.
+1. Fix the cause first: `node db/migrate.mjs up`, then `roles` (section 8 shows the exact commands), then
+   `node db/readiness.mjs` must not mention `plan_expires_at`.
+2. Find the payments (READ ONLY; order and payment ids only, no names or emails). `tests/db/paymentReview.local.test.ts`
+   runs exactly this block. It looks back 60 days; change the number if needed.
+
+```sql
+-- name: payments_to_check
+SELECT p.order_id, p.payment_id, p.tier AS paid_for, p.updated_at AS paid_at,
+       u.subscription_tier AS plan_now, u.plan_expires_at AS ends_at,
+       CASE
+         WHEN u.plan_expires_at IS NULL THEN 'NO_END_DATE'
+         WHEN u.plan_expires_at < (p.updated_at AT TIME ZONE 'UTC') + interval '30 days' - interval '1 minute' THEN 'ENDS_TOO_EARLY'
+         ELSE 'PRO_PAID_ON_ULTIMATE'
+       END AS reason
+FROM "PaymentRecord" p
+JOIN "User" u ON u.id = p.user_id
+WHERE p.status = 'captured' AND p.updated_at > (now() AT TIME ZONE 'UTC') - interval '60 days'
+  AND (
+    u.plan_expires_at IS NULL
+    OR u.plan_expires_at < (p.updated_at AT TIME ZONE 'UTC') + interval '30 days' - interval '1 minute'
+    OR (p.tier <> 'ultimate' AND u.subscription_tier = 'ultimate' AND NOT EXISTS (
+      SELECT 1 FROM "PaymentRecord" later
+      WHERE later.user_id = p.user_id AND later.status = 'captured' AND later.tier = 'ultimate' AND later.updated_at >= p.updated_at))
+  )
+ORDER BY p.updated_at
+```
+
+3. What each reason means. This is a list to look at, not a list of errors:
+   - `ENDS_TOO_EARLY`: the plan ends sooner than 30 days after the payment. The customer very likely did not get their time.
+   - `NO_END_DATE`: the plan never ends. Either a plan granted by hand on purpose (leave it), or a payment taken without 0020.
+   - `PRO_PAID_ON_ULTIMATE`: a Pro payment during an Ultimate plan. It adds no time today: refund it or add days by hand.
+4. Compare each line with Razorpay (Payments) before changing anything. The correction changes customer data: Atharva
+   decides per account and the Database session writes the exact statement. Never pay or capture again to "repeat" it.

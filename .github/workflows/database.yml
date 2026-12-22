@@ -1,6 +1,7 @@
 name: Bedrock Database Checks
 
-# Runs the in-memory Postgres tests (tests/db) whenever the database files change. No secrets and no Neon
+# Runs the in-memory Postgres tests (tests/db) whenever the database files change, or the payment statement that
+# tests/db/billingSql.local.test.ts runs (api/_lib/billing.ts). No secrets and no Neon
 # connection are used: the tests run the real migrations on PGlite (a Postgres engine inside Node).
 # The tests against a real Neon dev branch (tests/db.migrations.test.ts) are NOT run here; they need DATABASE_URL_DEV.
 on:
@@ -8,6 +9,7 @@ on:
     branches: [ main ]
     paths:
       - 'db/**'
+      - 'api/_lib/billing.ts'
       - 'tests/db/**'
       - 'tests/db.migrations.test.ts'
       - 'package-lock.json'
@@ -16,6 +18,7 @@ on:
     branches: [ main ]
     paths:
       - 'db/**'
+      - 'api/_lib/billing.ts'
       - 'tests/db/**'
       - 'tests/db.migrations.test.ts'
       - 'package-lock.json'

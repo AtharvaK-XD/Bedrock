@@ -78,6 +78,17 @@ describe.skipIf(!PGlite)('readiness report', () => {
       expect((await collectReadiness(neonLike(db), { dir: MIGRATIONS_DIR })).problems).toEqual([]);
     });
 
+    it('counts accounts whose data id is not a Clerk id, as a note only (no ids or emails shown)', async () => {
+      await db.query(`INSERT INTO "User"(id,email,password_hash,name,updated_at) VALUES
+        ('user_2abcClerk','clerk@x.test','x','n',now()), ('userXnotclerk','a@x.test','x','n',now()), ('old-uuid-1','b@x.test','x','n',now())`);
+      const r = await collectReadiness(neonLike(db), { dir: MIGRATIONS_DIR });
+      expect(r.linkedAccounts).toBe(2);
+      expect(r.problems).toEqual([]);
+      expect(r.notes.join(' ')).toMatch(/2 account\(s\) have a data id that is not a Clerk id/);
+      expect(r.notes.join(' ')).not.toMatch(/old-uuid|x\.test/);
+      await db.query(`DELETE FROM "User"`);
+    });
+
     it('catches a too-powerful app role', async () => {
       await db.query('ALTER ROLE bedrock_app CREATEDB');
       expect((await collectReadiness(neonLike(db), { dir: MIGRATIONS_DIR })).problems.join(' ')).toMatch(/bedrock_app is too powerful/);

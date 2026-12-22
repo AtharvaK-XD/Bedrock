@@ -90,6 +90,33 @@ describe.skipIf(!PGlite)('payment statement (completePaidOrder) on the real sche
     expect(new Date(a.plan_expires_at).toISOString()).toBe(end);
   });
 
+  // The next two describe what happens TODAY, so a later change of the plan rules has to change them on purpose.
+  it('CURRENT RULE: remaining Pro days become Ultimate days; a Pro plan with no end date becomes Ultimate with one', async () => {
+    const ult = BILLING_PLANS.ultimate.amountPaise;
+    await asOwner(async () => {
+      await user('u10', 'pro', new Date(Date.now() + 20 * DAY).toISOString()); await order('o10', 'u10', 'ultimate', ult);
+      await user('u11', 'pro', null); await order('o11', 'u11', 'ultimate', ult);
+    });
+    await pay('o10', 'u10'); await pay('o11', 'u11');
+    expect(days((await account('u10')).plan_expires_at)).toBe(20 + PLAN_PERIOD_DAYS);
+    expect(days((await account('u11')).plan_expires_at)).toBe(PLAN_PERIOD_DAYS); // the no-end Pro plan is gone after this
+  });
+
+  it('KNOWN GAP: without the right to change plan_expires_at, an expired customer who renews is charged and stays expired', async () => {
+    const past = new Date(Date.now() - 3 * DAY).toISOString();
+    await asOwner(async () => {
+      await user('u12', 'pro', past); await order('o12', 'u12');
+      await db.query('REVOKE UPDATE (plan_expires_at) ON "User" FROM bedrock_app');
+    });
+    let result: any;
+    try { result = await pay('o12', 'u12'); } catch (e) { result = e; }
+    await asOwner(() => runSql(db, readDbFile('roles.sql')));
+    // Today: 'paid' without any time. When Backend removes the fallback (db/PAGING.md, billing_ready) this must become an
+    // error and the order must stay 'created', so that Razorpay's retry can complete it.
+    expect(result.kind).toBe('paid');
+    expect(new Date((await account('u12')).plan_expires_at).toISOString()).toBe(past);
+  });
+
   it('refuses: another account\'s order, an under-priced order, an order of an erased account', async () => {
     await asOwner(async () => {
       await user('u6'); await user('u7'); await order('o6', 'u6');

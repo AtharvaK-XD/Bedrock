@@ -15,8 +15,11 @@ Before you start:
 ## Backend and migrations: which order, what switches on when
 The backend on `main` is safe with or without these migrations: every new feature checks for its database part and
 falls back (VERIFIED in the code on 2026-11-02, `api/_lib/security.ts`, `api/traces/index.ts`,
-`api/_lib/accountDeletion.ts`). So the order is free; recommended: **snapshot -> migrations -> deploy the backend**, so
-each feature works the moment it is live.
+`api/_lib/accountDeletion.ts`). For 0001-0019 the order is free; recommended: **snapshot -> migrations -> deploy the
+backend**, so each feature works the moment it is live.
+**0020 is the exception: it must be applied AND `roles` re-run BEFORE the backend that uses it takes payments.**
+Otherwise a customer can be charged and get a plan with no end date, or (0020 applied, `roles` not re-run) renew an
+expired plan and still be on the free plan. `/api/health` does not see the second case today; `node db/readiness.mjs` does.
 | Migration | What turns on in the app | Before it is applied, the app... |
 |---|---|---|
 | 0001-0002 | faster lists, usage counts, cleanup (indexes) | works, slower |
@@ -34,6 +37,8 @@ each feature works the moment it is live.
 | 0017 | fast paging of the prompts / workflows lists (0.24 ms per page on the production copy) | paging works, but reads the whole library |
 | 0018 | the onboarding answers (birth date, referral source) are saved | the profile route works without them; a save that carries them answers 503 `ONBOARDING_FIELDS_NOT_READY` |
 | 0019 | "delete my account" works for people who ever opened checkout; paid orders are kept without the link to the person | such accounts answer 409 `ACCOUNT_DELETION_NEEDS_SUPPORT` and nothing is deleted |
+| 0020 | a paid plan lasts 30 days per payment (`plan_expires_at`) | **do not take payments without it**: see the paragraph above. After such a mistake: db/RUNBOOK.md section 9 |
+| 0021 | Branching v2: version history, run stats, share links | those routes answer 503 `FEATURE_NOT_READY`; saving workflows still works |
 | 0018 | the sign-up wizard's birth date and "how did you hear about us" answers (new, optional "User" columns) | the profile still loads, those two answers are simply not stored (a save that carries them answers 503 `ONBOARDING_FIELDS_NOT_READY`) |
 
 ## Step 0: safety net (must be done first)

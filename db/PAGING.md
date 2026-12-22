@@ -244,7 +244,80 @@ JOIN "BranchingTree" b ON b.id = opened.workflow_id AND b.user_id = opened.user_
 Notes for Backend:
 - A share link shows the workflow as it is NOW (not frozen at share time); deleting the workflow or the account
   removes its links.
-- Restore = `version_insert` of the current state, then the update, then `versions_prune`. Wrap them in one
-  `sql.transaction([...])` so a failure leaves no half-restore.
+- Restore: see "Saving without losing someone's edit" below (`tree_read`, `version_insert`, `tree_save`).
 - Error codes: 23503 + `WORKFLOW_NOT_OWNED` -> 404; 23514 + `DAILY_RUN_LIMIT` -> 429; other 23514 -> 400;
   23505 on version_insert -> retry; 42P01 / 42501 -> 503 FEATURE_NOT_READY.
+
+---
+
+# Saving without losing someone's edit (no migration needed): for Backend to copy
+
+Today an old device silently overwrites a newer edit, a restore can overwrite a save that lands in between, and a save
+after a delete brings the workflow back. `tests/db/saveGuard.local.test.ts` runs exactly these blocks.
+The idea: the client sends back the `updatedAt` text it last received (`baseUpdatedAt`), and the row is only changed when
+it is still that version. Send that text as it is: never through a JavaScript Date (time-zone shifts).
+
+```sql
+-- name: tree_read
+-- $1 id from the client, $2 server id (serverRowId), $3 user id
+SELECT id, title, nodes, edges, to_char(updated_at, 'YYYY-MM-DD HH24:MI:SS.US') AS version_ts
+FROM "BranchingTree" WHERE id IN ($1, $2) AND user_id = $3
+```
+
+```sql
+-- name: tree_save
+-- $1 id from the client, $2 server id, $3 user id, $4 title, $5 nodes, $6 edges,
+-- $7 baseUpdatedAt text, or NULL (an older app that does not send it: saves as today, last one wins).
+-- updated_at always moves forward by at least 1 ms, so two saves can never carry the same version text.
+UPDATE "BranchingTree" SET title = $4, nodes = $5, edges = $6,
+  updated_at = GREATEST(now()::timestamp, updated_at + interval '1 millisecond')
+WHERE id IN ($1, $2) AND user_id = $3 AND ($7::text IS NULL OR updated_at = $7::timestamp)
+RETURNING id, to_char(updated_at, 'YYYY-MM-DD HH24:MI:SS.US') AS version_ts
+```
+
+How the API should use them:
+1. **Save.** Check `baseUpdatedAt` with the cursor pattern above (else 400), run `tree_save`, return `version_ts` as
+   `updatedAt`. No row came back: run `tree_read`.
+   - it finds the row -> 409 `WORKFLOW_CHANGED` with the current `updatedAt`; the app offers "keep mine as a copy / load the newer one".
+   - no row and `baseUpdatedAt` was sent -> 409 `WORKFLOW_DELETED`. Do NOT insert: it was deleted on another device.
+   - no row and no `baseUpdatedAt` -> insert, as today (a new workflow, also one made offline). Sending the same client
+     id again is safe: it reaches the same row.
+2. **Version history.** After a save run `version_insert`, up to 3 times on 23505, then `versions_prune`. The current
+   `ON CONFLICT DO NOTHING` drops the version without a trace. If it still fails, answer the save with `versionSaved: false`.
+3. **Restore.** `tree_read` (no row -> 404), `version_insert` of what it returned, then `tree_save` with its `version_ts` as
+   $7. No row back means somebody saved or deleted in between -> 409, nothing was overwritten. Today it answers 200.
+4. **Deleted elsewhere, in the list.** No deletion marker is needed: walk ALL summary pages; a local item that already has
+   a server id and is not in that complete list was deleted on another device. Never decide this from one page or a failed request.
+
+If a deletion-marker table (or any table with a foreign key to "User") is ever added, the same migration must add it to
+`delete_user_data()`; otherwise deleting an account is refused with `OTHER_RECORDS`.
+
+---
+
+# Is the database ready for this code? (for `/api/health` and `create-order`)
+
+`/api/health` only checks that `plan_expires_at` can be READ. With only the right to CHANGE it missing, health says OK while an
+expired customer who renews is charged and stays on the free plan. `tests/db/paymentReview.local.test.ts` runs these blocks.
+
+```sql
+-- name: billing_ready
+-- No parameters; run it with the app's own connection. ready = false, or an error 42703 / 42P01 (0020 or a table
+-- missing) = NOT ready: health answers 503, and create-order answers 503 BEFORE anything is charged.
+SELECT has_column_privilege(current_user, '"User"', 'plan_expires_at', 'SELECT')
+   AND has_column_privilege(current_user, '"User"', 'plan_expires_at', 'UPDATE')
+   AND has_column_privilege(current_user, '"User"', 'subscription_tier', 'UPDATE')
+   AND has_column_privilege(current_user, '"User"', 'plan', 'UPDATE')
+   AND has_table_privilege(current_user, '"PaymentRecord"', 'INSERT')
+   AND has_table_privilege(current_user, '"PaymentRecord"', 'UPDATE') AS ready
+```
+
+```sql
+-- name: branching_ready
+-- No parameters. Report it separately in health (never 503 for it): billing and saving work without Branching v2.
+SELECT COALESCE(has_table_privilege(current_user, to_regclass('public."WorkflowVersion"'), 'INSERT'), false)
+   AND COALESCE(has_table_privilege(current_user, to_regclass('public."WorkflowRun"'), 'INSERT'), false)
+   AND COALESCE(has_table_privilege(current_user, to_regclass('public."WorkflowShare"'), 'INSERT'), false) AS ready
+```
+
+With this check in place, remove `completeWithoutExpiry` (`api/_lib/billing.ts`): it records the payment without giving the
+time. Without it the webhook answers 500 and Razorpay sends the payment again once the database is fixed.
