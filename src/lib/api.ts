@@ -98,6 +98,67 @@ export interface IdeaPayload {
   targetType: TargetTypeOption;
 }
 
+export type QuestionClarity = 'vague' | 'partial' | 'clear';
+
+export interface QuestionsSuccessResult {
+  status: 'questions';
+  clarity: QuestionClarity;
+  questions: Question[];
+  suggestedProfile?: string;
+}
+
+export interface NeedsDetailResult {
+  status: 'needs_detail';
+  reason: string;
+  message: string;
+  examples: string[];
+  canOverride: boolean;
+}
+
+export type GenerateQuestionsResult = QuestionsSuccessResult | NeedsDetailResult;
+
+export interface GenerateQuestionsOptions {
+  force?: boolean;
+}
+
+export const GENERATOR_TARGET_OPTIONS: ReadonlyArray<{ id: TargetTypeOption; label: string; tag: string }> = [
+  { id: 'coding_agent', label: 'Coding Agent', tag: 'DEV' },
+  { id: 'image_generation', label: 'Image Generation', tag: 'IMG' },
+  { id: 'video_generation', label: 'Video Generation', tag: 'VIDEO' },
+  { id: 'freelancer_brief', label: 'Freelancer', tag: 'BRIEF' },
+  { id: 'hackathon_pitch', label: 'Hackathon', tag: 'PITCH' },
+  { id: 'no_code', label: 'No-Code', tag: 'NOCODE' },
+];
+
+const SUGGESTED_PROFILE_MAP: Record<string, TargetTypeOption> = {
+  'coding-agent': 'coding_agent',
+  coding_agent: 'coding_agent',
+  'image-prompt': 'image_generation',
+  image_generation: 'image_generation',
+  'video-generation': 'video_generation',
+  video_generation: 'video_generation',
+  'freelance-brief': 'freelancer_brief',
+  freelancer_brief: 'freelancer_brief',
+  pitch: 'hackathon_pitch',
+  hackathon_pitch: 'hackathon_pitch',
+  'no-code': 'no_code',
+  no_code: 'no_code',
+  // 'writing' is omitted while the Generator target picker does not offer a Writing option.
+};
+
+export interface SuggestedTargetSwitch {
+  targetType: TargetTypeOption;
+  label: string;
+}
+
+export function resolveSuggestedTarget(suggestedProfile?: string | null): SuggestedTargetSwitch | null {
+  if (!suggestedProfile || typeof suggestedProfile !== 'string') return null;
+  const targetId = SUGGESTED_PROFILE_MAP[suggestedProfile.trim().toLowerCase()];
+  if (!targetId) return null;
+  const option = GENERATOR_TARGET_OPTIONS.find((item) => item.id === targetId);
+  return option ? { targetType: option.id, label: option.label } : null;
+}
+
 export interface Question {
   id: string;
   questionText: string;
@@ -822,8 +883,19 @@ export async function readStructuredServerError(response: Response): Promise<Api
   return buildServerErrorFromPayload(body, response.status, headerRetry);
 }
 
-export const generateQuestions = async (payload: IdeaPayload): Promise<Question[]> => {
+export const generateQuestions = async (
+  payload: IdeaPayload,
+  options?: GenerateQuestionsOptions
+): Promise<GenerateQuestionsResult> => {
   let serverBusyErrorResult: ApiError | null = null;
+  const requestBody: Record<string, unknown> = {
+    ideaText: payload.ideaText,
+    targetType: payload.targetType,
+    responseVersion: 2,
+  };
+  if (options?.force === true) {
+    requestBody.force = true;
+  }
 
   // 1. Try secure server-side generation first
   try {
@@ -831,22 +903,71 @@ export const generateQuestions = async (payload: IdeaPayload): Promise<Question[
     const response = await fetch('/api/ai/generate-questions', {
       method: 'POST',
       headers: authHeaders,
-      body: JSON.stringify({ ideaText: payload.ideaText, targetType: payload.targetType }),
+      body: JSON.stringify(requestBody),
     });
 
     if (response.ok) {
       const data = await response.json();
-      const normalized = normalizeQuestions(data);
-      if (normalized.length > 0) {
-        return normalized;
+
+      // Check status BEFORE normalizeQuestions so a refusal object is never coerced into a broken question card.
+      if (data && !Array.isArray(data) && typeof data === 'object' && data.status === 'needs_detail') {
+        return {
+          status: 'needs_detail',
+          reason: typeof data.reason === 'string' && data.reason.trim() ? data.reason.trim() : 'not_a_request',
+          message:
+            typeof data.message === 'string' && data.message.trim()
+              ? data.message.trim()
+              : 'Tell Bedrock what you want to make, and it will ask the right questions.',
+          examples: Array.isArray(data.examples) ? data.examples.map(String).filter(Boolean) : [],
+          canOverride: data.canOverride === true,
+        };
+      }
+
+      if (data && !Array.isArray(data) && typeof data === 'object' && data.status === 'questions') {
+        const clarity: QuestionClarity =
+          data.clarity === 'partial' || data.clarity === 'clear' ? data.clarity : 'vague';
+        const rawQuestions = Array.isArray(data.questions) ? data.questions : [];
+        const normalized = normalizeQuestions(rawQuestions);
+        if (normalized.length > 0 || clarity === 'clear') {
+          const suggestedProfile =
+            typeof data.suggestedProfile === 'string' && data.suggestedProfile.trim()
+              ? data.suggestedProfile.trim()
+              : undefined;
+          return {
+            status: 'questions',
+            clarity,
+            questions: normalized,
+            ...(suggestedProfile ? { suggestedProfile } : {}),
+          };
+        }
+      } else if (Array.isArray(data)) {
+        // Backward compatibility: older server payloads return a plain array of questions.
+        const normalized = normalizeQuestions(data);
+        if (normalized.length > 0) {
+          return {
+            status: 'questions',
+            clarity: 'vague',
+            questions: normalized,
+          };
+        }
       }
     } else if (response.status === 429) {
       throw await quotaApiError(response);
+    } else if (response.status === 422) {
+      const err = await readStructuredServerError(response);
+      if ((err as any)?.code === 'IDEA_NEEDS_DETAIL' || err?.statusCode === 422) {
+        throw err;
+      }
     } else if (response.status === 503) {
       serverBusyErrorResult = await readStructuredServerError(response);
     }
   } catch (backendErr: any) {
-    if (backendErr?.code === 'FREE_TIER_QUOTA_EXCEEDED' || backendErr?.statusCode === 429) {
+    if (
+      backendErr?.code === 'FREE_TIER_QUOTA_EXCEEDED' ||
+      backendErr?.statusCode === 429 ||
+      backendErr?.code === 'IDEA_NEEDS_DETAIL' ||
+      backendErr?.statusCode === 422
+    ) {
       throw backendErr;
     }
     console.warn('[Bedrock] Server generation not available, falling back:', backendErr);
@@ -887,7 +1008,11 @@ Generate exactly 3 to 4 essential clarifying questions as a JSON array tailored 
 
         const qVal = validateQuestionsOutput(raw, payload.targetType, payload.ideaText);
         if (qVal.isValid && qVal.data && qVal.data.length > 0) {
-          return normalizeQuestions(qVal.data);
+          return {
+            status: 'questions',
+            clarity: 'vague',
+            questions: normalizeQuestions(qVal.data),
+          };
         }
 
         const cleaned = raw
@@ -899,14 +1024,22 @@ Generate exactly 3 to 4 essential clarifying questions as a JSON array tailored 
         const parsed = JSON.parse(cleaned);
         const normalized = normalizeQuestions(parsed);
         if (normalized.length > 0) {
-          return normalized;
+          return {
+            status: 'questions',
+            clarity: 'vague',
+            questions: normalized,
+          };
         }
       } catch (err: any) {
         if (err.isApiKeyError) {
           throw err;
         }
         console.warn('[Bedrock] Direct question generation parse error, falling back to curated questions:', err);
-        return getFallbackQuestions(payload.targetType);
+        return {
+          status: 'questions',
+          clarity: 'vague',
+          questions: getFallbackQuestions(payload.targetType),
+        };
       }
     }
 
@@ -921,7 +1054,11 @@ Generate exactly 3 to 4 essential clarifying questions as a JSON array tailored 
 
   // On the website, fallback to curated questions if backend had a temporary parse error
   if (serverBusyErrorResult) throw serverBusyErrorResult;
-  return getFallbackQuestions(payload.targetType);
+  return {
+    status: 'questions',
+    clarity: 'vague',
+    questions: getFallbackQuestions(payload.targetType),
+  };
 };
 
 export const synthesizePrompt = async (
@@ -1122,9 +1259,17 @@ Produce the bespoke, publication-grade prompt document adhering strictly to this
       throw await quotaApiError(response);
     } else {
       serverError = await readStructuredServerError(response);
+      if (response.status === 422 || (serverError as any)?.code === 'IDEA_NEEDS_DETAIL') {
+        throw serverError;
+      }
     }
   } catch (err: any) {
-    if (err?.code === 'FREE_TIER_QUOTA_EXCEEDED' || err?.statusCode === 429) {
+    if (
+      err?.code === 'FREE_TIER_QUOTA_EXCEEDED' ||
+      err?.statusCode === 429 ||
+      err?.code === 'IDEA_NEEDS_DETAIL' ||
+      err?.statusCode === 422
+    ) {
       throw err;
     }
     console.warn('[Bedrock] Server synthesis not available, falling back:', err);
@@ -1239,9 +1384,17 @@ export const refinePrompt = async (
       throw await quotaApiError(response);
     } else {
       serverError = await readStructuredServerError(response);
+      if (response.status === 422 || (serverError as any)?.code === 'IDEA_NEEDS_DETAIL') {
+        throw serverError;
+      }
     }
   } catch (err: any) {
-    if (err?.code === 'FREE_TIER_QUOTA_EXCEEDED' || err?.statusCode === 429) {
+    if (
+      err?.code === 'FREE_TIER_QUOTA_EXCEEDED' ||
+      err?.statusCode === 429 ||
+      err?.code === 'IDEA_NEEDS_DETAIL' ||
+      err?.statusCode === 422
+    ) {
       throw err;
     }
     console.warn('[Bedrock] Server refine not available, falling back:', err);
