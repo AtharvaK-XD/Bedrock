@@ -12,7 +12,7 @@ node db/migrate.mjs up    --yes --host <host> [--to NNNN]  # apply pending migra
 node db/migrate.mjs down  --yes --host <host> [--all]      # undo the newest migration (or all of them)
 node db/migrate.mjs roles --yes --host <host>              # run db/roles.sql (rights for the bedrock_app role)
 node db/check-app-role.mjs                                 # proves bedrock_app's rights; every check rolled back
-node db/stats.mjs                                          # read only: sizes, growth, "is the cleanup behind?", busiest accounts
+node db/stats.mjs                                          # read only: sizes, growth, "is the cleanup behind?", busiest accounts, share of "not a request" answers
 node db/anonymize-dev.mjs --yes --host <host>              # dev only: fake data for real data (needs --mark-dev once)
 node db/readiness.mjs                                      # read-only, one screen: which features are ON/OFF here, roles, cleanup health; exit 1 = not ready
 node db/check-schema.mjs                                   # read-only: live schema vs migrations, roles, counts only
