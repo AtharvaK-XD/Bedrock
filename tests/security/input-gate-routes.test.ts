@@ -1,7 +1,4 @@
 // Attacks on the connected check: the real routes and rules, with a faked AI, quota, sign-in and rate limiter.
-//
-// `it.fails` marks a gap that is still open (HANDOFF, CHG-0191). Such a test passes while the
-// gap exists and turns red once it is closed: then change `it.fails` to `it`.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { ai, reserveQuota } = vi.hoisted(() => ({ ai: vi.fn(), reserveQuota: vi.fn() }));
@@ -58,7 +55,7 @@ describe('the AI says "not a request" in its own way', () => {
     expect((await ask(SMALL_TALK)).body.status).toBe('needs_detail');
   });
 
-  it.fails.each([
+  it.each([
     ['a note with braces after it', `${REFUSAL}\n\nNote: {this} is small talk.`],
     ['a note with brackets before it', `[Small talk] ${REFUSAL}`],
     ['the object twice', `${REFUSAL}\n${REFUSAL}`],
@@ -66,16 +63,16 @@ describe('the AI says "not a request" in its own way', () => {
     ['other capitals', REFUSAL.replace('not_a_request', 'NOT_A_REQUEST')],
     ['spaces', REFUSAL.replace('not_a_request', 'not a request')],
     ['hyphens', REFUSAL.replace('not_a_request', 'not-a-request')],
-  ])('OPEN GAP: %s', async (_name, text) => {
+  ])('%s', async (_name, text) => {
     ai.mockResolvedValue({ text, model: 'm' });
     expect((await ask(SMALL_TALK)).body.status).toBe('needs_detail');
   });
 
-  it.fails.each([
+  it.each([
     ['a chat reply instead of JSON', { text: "I'm doing great, thanks for asking!", model: 'm' }],
     ['an empty answer', { text: '', model: 'm' }],
     ['no provider available', new Error('busy')],
-  ])('OPEN GAP: small talk gets no framework or database questions after %s', async (_name, outcome) => {
+  ])('small talk gets no framework or database questions after %s', async (_name, outcome) => {
     if (outcome instanceof Error) ai.mockRejectedValue(outcome);
     else ai.mockResolvedValue(outcome);
     expect(JSON.stringify((await ask(SMALL_TALK)).body)).not.toMatch(/framework|ORM|database/i);
@@ -83,7 +80,7 @@ describe('the AI says "not a request" in its own way', () => {
 });
 
 describe('the question step is not a free chatbot', () => {
-  it.fails('OPEN GAP: long answers cannot be packed into questions and options', async () => {
+  it('long answers cannot be packed into questions and options', async () => {
     const essay = 'The capital of France is Paris. '.repeat(20);
     const packed = [1, 2, 3, 4].map((n) => ({ id: `q${n}`, questionText: `${n} ${essay}`, questionType: 'single_select', options: [1, 2, 3, 4, 5, 6, 7, 8].map((o) => `${o} ${essay}`) }));
     ai.mockResolvedValue({ text: JSON.stringify({ intent: 'request', clarity: 'vague', questions: packed }), model: 'm' });

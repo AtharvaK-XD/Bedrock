@@ -71,10 +71,10 @@ describe('normalizeQuestions', () => {
       {
         question: 'Pick?',
         type: 'single_select',
-        options: ['  React ', 'React', 7, { label: 'Vue' }, { text: 'Svelte' }, { value: 'Solid' }, { nothing: true }, '', null, 'Angular'],
+        options: ['  React ', 'React', 7, { label: 'Vue' }, { text: 'Svelte' }, { nothing: true }, '', null, { value: 'Solid' }],
       },
     ]);
-    expect(q.options).toEqual(['React', '7', 'Vue', 'Svelte', 'Solid', 'Angular']);
+    expect(q.options).toEqual(['React', '7', 'Vue', 'Svelte', 'Solid']);
   });
 
   it('gives every question a unique id, so answers cannot overwrite each other', () => {
@@ -119,9 +119,9 @@ describe('normalizeQuestions', () => {
     const [q] = normalizeQuestions([
       { question: 'q'.repeat(2000), type: 'multi_select', options: Array.from({ length: 20 }, (_, i) => `option ${i} ${'o'.repeat(500)}`) },
     ]);
-    expect(q.questionText).toHaveLength(500);
-    expect(q.options).toHaveLength(8);
-    expect(q.options!.every((o) => o.length <= 200)).toBe(true);
+    expect(q.questionText).toHaveLength(250);
+    expect(q.options).toHaveLength(5);
+    expect(q.options!.every((o) => o.length <= 100)).toBe(true);
   });
 
   it('produces output the profile schema accepts', () => {

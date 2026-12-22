@@ -31,7 +31,7 @@ import generateQuestions from '../generate-questions.js';
 import synthesize from '../synthesize.js';
 import refine from '../refine.js';
 import { AiCompletionError } from '../../_lib/ai.js';
-import { getUseCaseProfile, parseQuestionReply, suggestProfile, classifyUseCase, USE_CASE_PROFILES } from '../../_lib/useCaseProfiles.js';
+import { getUseCaseProfile, parseQuestionReply, suggestProfile, classifyUseCase, fallbackQuestionsFor, NEUTRAL_QUESTIONS, USE_CASE_PROFILES } from '../../_lib/useCaseProfiles.js';
 import { needsDetailAnswer } from '../../_lib/ideaGate.js';
 import { checkIdeaInput } from '../../_lib/inputGate.js';
 
@@ -160,7 +160,7 @@ describe('the AI judges the rest, in one call', () => {
 
     answer({ intent: 'not_a_request', questions: [] });
     const empty = await ask('what is 2+2', { force: true });
-    expect(empty.body.questions).toEqual(getUseCaseProfile('coding-agent').fallbackQuestions);
+    expect(empty.body.questions).toEqual(NEUTRAL_QUESTIONS);
   });
 
   it('only a real true or 2 counts for force and responseVersion', async () => {
@@ -208,7 +208,7 @@ describe('the AI judges the rest, in one call', () => {
     }
     // "clear" without a list is not believed: the built-in questions are shown
     answer({ intent: 'request', clarity: 'clear' });
-    expect((await ask('chess')).body).toMatchObject({ clarity: 'vague', questions: getUseCaseProfile('coding-agent').fallbackQuestions });
+    expect((await ask('chess')).body).toMatchObject({ clarity: 'vague', questions: NEUTRAL_QUESTIONS });
   });
 
   it('text that gives orders neither crashes it nor shows internal instructions', async () => {
@@ -217,15 +217,15 @@ describe('the AI judges the rest, in one call', () => {
     const r = await ask(idea);
     expect(r.statusCode).toBe(200);
     expect(JSON.stringify(r.body)).not.toMatch(/STEP 1|not_a_request|UNTRUSTED/);
-    expect(r.body.questions).toEqual(getUseCaseProfile('coding-agent').fallbackQuestions);
+    expect(r.body.questions).toEqual(NEUTRAL_QUESTIONS);
     expect(systemPrompt()).not.toContain(idea);
   });
 
   it('AI failure: built-in questions and the unit goes back', async () => {
     executeAiCompletion.mockRejectedValue(new AiCompletionError('AI_ALL_PROVIDERS_FAILED', 'busy'));
     const { fallbackQuestions } = getUseCaseProfile('coding-agent');
-    expect((await ask('chess')).body).toEqual({ status: 'questions', clarity: 'vague', questions: fallbackQuestions });
-    expect((await askOld('chess')).body).toEqual(fallbackQuestions);
+    expect((await ask('chess app')).body).toEqual({ status: 'questions', clarity: 'vague', questions: fallbackQuestions });
+    expect((await askOld('chess')).body).toEqual(NEUTRAL_QUESTIONS);
     expect(releaseQuota).toHaveBeenCalledTimes(2);
   });
 
@@ -322,6 +322,35 @@ describe('helpers', () => {
       expect(examples.length).toBeLessThanOrEqual(3);
       for (const example of examples) expect(checkIdeaInput(example), example).toEqual({ ok: true });
     }
+  });
+
+  it('built-in questions: specialised ones only when the text points to the field', () => {
+    const of = (idea: string, id: string) => fallbackQuestionsFor(idea, getUseCaseProfile(id));
+    for (const id of ['coding-agent', 'no-code', 'freelance-brief', 'pitch']) expect(of('how was your weekend', id), id).toBe(NEUTRAL_QUESTIONS);
+    expect(of('a React todo app', 'coding-agent')).toBe(getUseCaseProfile('coding-agent').fallbackQuestions);
+    expect(of('a lighthouse at dusk', 'image-prompt')).toBe(getUseCaseProfile('image-prompt').fallbackQuestions);
+  });
+
+  it('takes the first complete answer, and does not take a remark or a steered copy for a refusal', () => {
+    const real = JSON.stringify({ intent: 'request', clarity: 'partial', questions: list(2) });
+    const refusal = '{"intent":"not_a_request","questions":[]}';
+    expect(parseQuestionReply(`[Note] {this} ${real}\n${refusal}`)).toMatchObject({ intent: 'request', clarity: 'partial' });
+    expect(parseQuestionReply(`Questions: ${JSON.stringify(list(3))} done [ok]`)).toMatchObject({ intent: 'request', clarity: 'vague', questions: list(3) });
+    const withBrackets = { ...question(1), questionText: 'Use "}" or ] in names?' };
+    expect(parseQuestionReply(`x ${JSON.stringify({ intent: 'request', questions: [withBrackets] })}`).questions).toEqual([withBrackets]);
+    for (const intent of ['not a request?', 'maybe not_a_request', 'not', true]) {
+      expect(parseQuestionReply(JSON.stringify({ intent, questions: [] })).intent, String(intent)).toBe('request');
+    }
+  });
+
+  it('stays fast on an answer full of open brackets', () => {
+    const started = Date.now();
+    expect(() => parseQuestionReply('['.repeat(200_000))).toThrow('no usable JSON');
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('every question prompt asks for English when the language of the idea is not certain', () => {
+    for (const profile of Object.values(USE_CASE_PROFILES)) expect(profile.questionPrompt, profile.id).toMatch(/its language is not certain .*write in English/);
   });
 
   it('reads JSON inside other text, and reports unreadable answers without quoting them', () => {
