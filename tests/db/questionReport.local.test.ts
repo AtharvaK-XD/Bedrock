@@ -36,7 +36,7 @@ describe.skipIf(!PGlite)('question request report (db/stats.mjs)', () => {
       await db.query('RESET ROLE');
     }
     const r = await report();
-    expect(r.windows[0]).toEqual({ days: 7, total: 1, success: 0, error: 0, notARequest: 1, other: 0, refusedShare: 1 });
+    expect(r.windows[0]).toEqual({ days: 7, total: 1, success: 0, error: 0, notARequest: 1, other: 0, forced: 0, refusedShare: 1 });
     expect(r.warnings).toEqual([]); // one trace is not enough to warn
   });
 
@@ -57,8 +57,8 @@ describe.skipIf(!PGlite)('question request report (db/stats.mjs)', () => {
     await add(10, 'success', { days: 20 });
     await add(5, 'success', { origin: 'Wizard.synthesize' });
     const { windows } = await report();
-    expect(windows[0]).toEqual({ days: 7, total: 10, success: 6, error: 1, notARequest: 3, other: 0, refusedShare: 0.3 });
-    expect(windows[1]).toEqual({ days: 30, total: 20, success: 16, error: 1, notARequest: 3, other: 0, refusedShare: 0.15 });
+    expect(windows[0]).toEqual({ days: 7, total: 10, success: 6, error: 1, notARequest: 3, other: 0, forced: 0, refusedShare: 0.3 });
+    expect(windows[1]).toEqual({ days: 30, total: 20, success: 16, error: 1, notARequest: 3, other: 0, forced: 0, refusedShare: 0.15 });
   });
 
   it('warns only above 20% and only from 50 traces, and names both possible causes', async () => {
@@ -72,6 +72,19 @@ describe.skipIf(!PGlite)('question request report (db/stats.mjs)', () => {
     expect(warnings[0]).toMatch(/sending junk, or the check refuses real ideas/);
     await add(5, 'success'); // 11 of 55: exactly 20%
     expect((await report()).warnings).toEqual([]);
+  });
+
+  it('"Continue anyway" is counted on its own: it changes neither the total nor the share, and the warning names it', async () => {
+    await add(40, 'success');
+    await add(20, 'not_a_request');
+    await add(14, 'success', { origin: `${ORIGIN}.forced` });
+    await add(1, 'error', { origin: `${ORIGIN}.forced` });
+    await add(2, 'success', { origin: `${ORIGIN}.forced`, days: 20 });
+    const r = await report();
+    expect(r.windows[0]).toMatchObject({ total: 60, success: 40, error: 0, notARequest: 20, other: 0, forced: 15 });
+    expect(r.windows[1]).toMatchObject({ total: 60, forced: 17 });
+    expect(r.warnings[0]).toMatch(/20 of 60 .*in 7 days, and "Continue anyway" was pressed 15 time/);
+    expect(questionReportLines(r).join('\n')).toMatch(/pressed 15 time/);
   });
 
   it('the output holds no user id, IP address or text, not even from an unexpected status', async () => {
