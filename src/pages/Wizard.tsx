@@ -62,7 +62,9 @@ export default function Wizard() {
   // Previous Prompts Sidebar State
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('bedrock_generator_sidebar_collapsed') === 'true';
+      const saved = localStorage.getItem('bedrock_generator_sidebar_collapsed');
+      if (saved !== null) return saved === 'true';
+      return typeof window !== 'undefined' && window.innerWidth < 768;
     } catch {
       return false;
     }
@@ -555,10 +557,10 @@ export default function Wizard() {
 
         {/* Main Generator Workspace */}
         <div className={cn(
-          "w-full px-4 sm:px-8",
+          "w-full px-4 sm:px-8 transition-[padding] duration-300",
           isDesktop 
             ? "h-full min-h-full flex flex-col flex-1 py-6" 
-            : "py-6 lg:py-10 min-h-[calc(100vh-80px)]"
+            : cn("py-6 lg:py-10 min-h-[calc(100vh-80px)]", !isSidebarCollapsed && "md:pl-80")
         )}>
         <div className={cn(
           "w-full flex flex-col gap-12 transition-all duration-500",

@@ -1,7 +1,5 @@
-// The whole question step: what the page's own code (src/lib/api.ts) hands to the page, talking to the real server
-// route. Only the AI, sign-in, quota and rate limiter are faked.
-//
-// `it.fails` marks what the page still does wrong (HANDOFF, OPEN-0132 to OPEN-0142). It turns red once fixed: change it to `it`.
+// What the page's own code (src/lib/api.ts) hands to the page, talking to the real server route.
+// Only the AI, sign-in, quota and rate limiter are faked.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { ai } = vi.hoisted(() => ({ ai: vi.fn() }));
@@ -61,7 +59,7 @@ describe('website and desktop app: no coding questions for text that is no idea'
 
   it('website: "hii"', async () => expect(await pageGets('hii')).not.toMatch(CODING));
   it('website: small talk the AI refuses', async () => expect(await pageGets('how was your weekend')).not.toMatch(CODING));
-  it.fails('website: "hii" while the server cannot be reached', async () => {
+  it('website: "hii" while the server cannot be reached', async () => {
     server = 'down';
     expect(await pageGets('hii')).not.toMatch(CODING);
   });
@@ -69,7 +67,7 @@ describe('website and desktop app: no coding questions for text that is no idea'
     await pageGets('hii', true);
     expect(direct).toEqual([]);
   });
-  it.fails('desktop app: "hii" while the server cannot be reached is not sent to an AI provider either', async () => {
+  it('desktop app: "hii" while the server cannot be reached is not sent to an AI provider either', async () => {
     server = 'down';
     await pageGets('hii', true);
     expect(direct).toEqual([]);
