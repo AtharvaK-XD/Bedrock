@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadPglite, migrateUp } from '../../../tests/db/helper';
+import { loadPglite, migrateUp } from '../../../tests/db/helper.js';
 
 // The usage read on a real Postgres engine (PGlite) with the real migrations: it must agree with reserveQuota().
 const h = vi.hoisted(() => ({ db: null as any }));
