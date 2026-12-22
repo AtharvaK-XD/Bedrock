@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useRef } from 'react';
+import { useState, lazy, Suspense, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AuthCard } from '../components/auth/AuthCard';
-import { Shield, Cpu, Layout, Layers, Database, Globe } from 'lucide-react';
+import { Shield, Cpu, Layout, Layers, Database, Globe, Plus } from 'lucide-react';
 import { AppleLogo, WindowsLogo } from '../components/ui/ModelLogos';
 import { PageTransition } from '../components/layout/PageTransition';
 // three.js is large, so the 3D background loads after the page is usable.
@@ -28,9 +28,41 @@ const RevealText = ({ text, className, containerClassName }: { text: string, cla
   </span>
 );
 
+const FAQS = [
+  {
+    q: "What is Bedrock?",
+    a: "Bedrock is an engineering-grade prompt and agent workstation. It combines multi-agent synthesis, visual DAG branching, real-time multi-model benchmarking, and native multi-target exports into a single unified developer environment."
+  },
+  {
+    q: "Is Bedrock completely free to use?",
+    a: "Yes. The native desktop workstation (macOS and Windows) is 100% free with BYOK (Bring Your Own Key) freedom—meaning zero subscription paywalls, zero model throttling, and unlimited local workflows. The web version includes generous free access, with optional Pro and Ultimate cloud tiers for hosted serverless infrastructure."
+  },
+  {
+    q: "How does Visual DAG Branching work?",
+    a: "Visual Branching allows you to orchestrate non-linear prompt pipelines as a directed acyclic graph (DAG). You can connect condition routers, dynamic variable stores, iterative self-correction loops, and multi-model consensus merges without writing custom orchestration code."
+  },
+  {
+    q: "Which AI models and providers can I run?",
+    a: "Bedrock supports 10+ frontier and open-source models, including Anthropic Claude 3.7 Sonnet, OpenAI GPT-4o, Google Gemini 2.5, DeepSeek-R1, Meta Llama 3.3, and Qwen, via direct provider APIs (Anthropic, OpenAI, Google AI Studio, Groq, OpenRouter, and Perplexity)."
+  },
+  {
+    q: "How does Bedrock protect my API keys and privacy?",
+    a: "In the desktop app, your API keys and prompts are stored strictly on your local machine and never transmitted to Bedrock servers. Requests communicate directly with your selected AI provider endpoints via secure encrypted TLS."
+  },
+  {
+    q: "What formats can I export my prompts and pipelines into?",
+    a: "Bedrock compiles prompts into 15+ production-ready formats with one click, including native .cursorrules, CLAUDE.md, Windsurf Cascade, GitHub Copilot instructions, Vercel AI SDK routes, Python Anthropic/OpenAI SDK clients, and raw cURL payloads."
+  },
+  {
+    q: "Which operating systems and platforms are supported?",
+    a: "Bedrock is available as a native desktop application for Windows (.exe with automated background updates), macOS (.dmg for Apple Silicon and Intel), and directly in your browser as a responsive web app."
+  }
+];
+
 export default function Landing() {
   const containerRef = useRef<HTMLDivElement>(null);
   const horizontalScrollRef = useRef<HTMLDivElement>(null);
+  const [openFaq, setOpenFaq] = useState<number | null>(null);
   const { isLoggedIn, isLoaded } = useAuth();
   const navigate = useNavigate();
 
@@ -261,7 +293,94 @@ export default function Landing() {
         </section>
 
         {/* Text Reveal Statement Section */}
-        <section className="relative z-10 w-full min-h-screen flex flex-col items-center justify-center px-6 sm:px-12 py-32">
+        <section className="relative z-10 w-full min-h-screen flex flex-col items-center justify-center px-6 sm:px-12 py-24 sm:py-32">
+          {/* Launch & Community Showcase */}
+          <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6 mb-12 sm:mb-16 z-20">
+            <a
+              href="https://www.producthunt.com/products/bedrock-6?embed=true&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-bedrock-7"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-cursor="hover"
+              title="Bedrock on Product Hunt"
+              className="group relative inline-flex items-center transition-all duration-300 hover:scale-105 hover:drop-shadow-[0_0_24px_rgba(255,97,84,0.45)]"
+            >
+              <img
+                src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1316648&theme=dark&t=1794771424840"
+                alt="Bedrock - The layer between your idea and your build. | Product Hunt"
+                width={250}
+                height={54}
+                className="h-11 sm:h-12 w-auto object-contain select-none"
+                draggable={false}
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = '/logos/producthunt-badge.svg';
+                }}
+              />
+            </a>
+
+            <a
+              href="https://launchbuff.com/products/bedrock-8pw783"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-cursor="hover"
+              title="Featured on LaunchBuff"
+              className="group relative inline-flex items-center transition-all duration-300 hover:scale-105 hover:drop-shadow-[0_0_24px_rgba(230,127,0,0.45)]"
+            >
+              <img
+                src="https://launchbuff.com/badge-featured-dark.svg"
+                alt="Featured on LaunchBuff"
+                width={256}
+                height={80}
+                className="h-11 sm:h-12 w-auto object-contain select-none"
+                draggable={false}
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = '/logos/badge-featured-dark.svg';
+                }}
+              />
+            </a>
+
+            <a
+              href="https://fazier.com/launches/bedrockxai.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-cursor="hover"
+              title="Featured on Fazier"
+              className="group relative inline-flex items-center transition-all duration-300 hover:scale-105 hover:drop-shadow-[0_0_24px_rgba(75,87,119,0.6)]"
+            >
+              <img
+                src="https://fazier.com/api/v1//public/badges/launch_badges.svg?badge_type=featured&theme=dark"
+                alt="Featured on Fazier"
+                width={182}
+                height={43}
+                className="h-11 sm:h-12 w-auto object-contain select-none"
+                draggable={false}
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = '/logos/fazier-badge.svg';
+                }}
+              />
+            </a>
+
+            <a
+              href="https://twelve.tools/bedrockxai"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-cursor="hover"
+              title="Featured on Twelve Tools"
+              className="group relative inline-flex items-center transition-all duration-300 hover:scale-105 hover:drop-shadow-[0_0_24px_rgba(255,255,255,0.35)]"
+            >
+              <img
+                src="https://twelve.tools/badge0-white.svg"
+                alt="Featured on Twelve Tools"
+                width={148}
+                height={40}
+                className="h-11 sm:h-12 w-auto object-contain select-none rounded-lg"
+                draggable={false}
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = '/logos/twelve-tools-badge.svg';
+                }}
+              />
+            </a>
+          </div>
+
           <div className="reveal-container max-w-5xl mx-auto text-center flex flex-col gap-12">
             <h2 className="font-display font-medium text-4xl md:text-6xl leading-tight tracking-tight text-white flex flex-wrap justify-center gap-x-3 gap-y-2 md:gap-x-4">
               <RevealText text="Stop guessing with LLMs." />
@@ -407,25 +526,88 @@ export default function Landing() {
           </div>
         </section>
 
+        {/* Transparent FAQs (Floating Directly Over 3D Canvas) */}
+        <section className="relative z-10 w-full py-32 px-6 sm:px-12 max-w-5xl mx-auto">
+          <div className="reveal-container mb-16">
+            <h2 className="font-display text-4xl sm:text-6xl md:text-7xl tracking-tight text-white mb-6">
+              <RevealText text="Frequently Asked Questions." />
+            </h2>
+            <p className="text-lg sm:text-xl text-gray-400 font-light max-w-2xl">
+              <RevealText text="Everything you need to know about the Bedrock workstation, model routing, local privacy, and pipeline orchestration." />
+            </p>
+          </div>
+
+          <div className="divide-y divide-white/10 border-t border-b border-white/10">
+            {FAQS.map((faq, idx) => {
+              const isOpen = openFaq === idx;
+              return (
+                <div key={idx} className="transition-colors">
+                  <button
+                    onClick={() => setOpenFaq(isOpen ? null : idx)}
+                    className="w-full py-7 flex items-center justify-between text-left gap-6 group cursor-pointer focus:outline-none"
+                    data-cursor="hover"
+                    aria-expanded={isOpen}
+                  >
+                    <span className="text-xl sm:text-2xl font-display font-medium text-white/90 group-hover:text-copper-400 transition-colors">
+                      {faq.q}
+                    </span>
+                    <div className={cn(
+                      "w-8 h-8 rounded-full flex items-center justify-center shrink-0 border border-white/10 text-gray-400 group-hover:text-white group-hover:border-white/30 transition-all duration-300",
+                      isOpen && "border-copper-500/50 text-copper-400 rotate-45 bg-copper-500/10"
+                    )}>
+                      <Plus className="w-4 h-4" />
+                    </div>
+                  </button>
+                  {isOpen && (
+                    <div className="pb-8 pt-1 text-gray-400 font-light text-base sm:text-lg leading-relaxed max-w-4xl animate-in fade-in duration-200">
+                      {faq.a}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
         {/* Minimal Footer */}
-        <footer className="relative z-10 w-full py-12 px-6 sm:px-12 flex flex-col sm:flex-row items-center justify-between text-sm text-gray-500 font-light">
-          <p>© 2026 Bedrock. All rights reserved.</p>
-          <div className="flex gap-6 mt-4 sm:mt-0">
-            <a 
-              href={SOURCE_REPO_URL} 
-              target="_blank" 
-              rel="noopener noreferrer" 
-              data-cursor="hover" 
-              className="hover:text-white transition-colors"
-            >
-              GitHub
-            </a>
-            <Link to="/privacy" data-cursor="hover" className="hover:text-white transition-colors">
-              Privacy
-            </Link>
-            <Link to="/terms" data-cursor="hover" className="hover:text-white transition-colors">
-              Terms
-            </Link>
+        <footer className="relative z-10 w-full py-12 px-6 sm:px-12 flex flex-col items-center justify-between text-sm text-gray-500 font-light border-t border-white/5">
+          <div className="w-full flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex flex-col sm:flex-row items-center gap-2 sm:gap-4">
+              <p>© 2026 Bedrock. All rights reserved.</p>
+              <span className="hidden sm:inline text-gray-700">·</span>
+              <p className="text-gray-400">
+                Architected &amp; built by <a href="https://www.linkedin.com/in/atharva-kulkarni-a16a5a3b9/" target="_blank" rel="noopener noreferrer" className="text-copper-400 hover:text-copper-300 font-medium transition-colors">Atharva Kulkarni</a>
+              </p>
+            </div>
+            <div className="flex flex-wrap justify-center gap-6 mt-4 sm:mt-0">
+              <a 
+                href="https://www.linkedin.com/in/atharva-kulkarni-a16a5a3b9/" 
+                target="_blank" 
+                rel="noopener noreferrer" 
+                data-cursor="hover" 
+                className="hover:text-white transition-colors"
+              >
+                LinkedIn
+              </a>
+              <a 
+                href={SOURCE_REPO_URL} 
+                target="_blank" 
+                rel="noopener noreferrer" 
+                data-cursor="hover" 
+                className="hover:text-white transition-colors"
+              >
+                GitHub
+              </a>
+              <Link to="/pricing" data-cursor="hover" className="hover:text-white transition-colors">
+                Pricing
+              </Link>
+              <Link to="/privacy" data-cursor="hover" className="hover:text-white transition-colors">
+                Privacy
+              </Link>
+              <Link to="/terms" data-cursor="hover" className="hover:text-white transition-colors">
+                Terms
+              </Link>
+            </div>
           </div>
         </footer>
 

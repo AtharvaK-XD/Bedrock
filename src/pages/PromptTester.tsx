@@ -114,26 +114,26 @@ export default function PromptTester() {
 
     if (!isDesktop) {
       // Strict subscription tier gate for Duel models
-      const allowed1 = isModelAllowedForTier(model1Id, profile?.plan);
+      const allowed1 = isModelAllowedForTier(model1Id, profile?.plan, (model1 as any)?.tier);
       if (!allowed1) {
-        const req1 = getModelRequiredTier(model1Id);
+        const req1 = (model1 as any)?.tier || getModelRequiredTier(model1Id);
         setUpgradeModal({
           isOpen: true,
-          featureName: `Model: ${model1Id}`,
+          featureName: `Model: ${model1?.name || model1Id}`,
           requiredTier: req1 === 'ultimate' ? 'ultimate' : 'pro',
-          reason: `Model ${model1Id} is restricted to ${req1.toUpperCase()} subscribers. Upgrade your plan to run dual benchmarks with this frontier model.`,
+          reason: `Model ${model1?.name || model1Id} is restricted to ${req1.toUpperCase()} subscribers. Upgrade your plan to run dual benchmarks with this frontier model.`,
         });
         return;
       }
 
-      const allowed2 = isModelAllowedForTier(model2Id, profile?.plan);
+      const allowed2 = isModelAllowedForTier(model2Id, profile?.plan, (model2 as any)?.tier);
       if (!allowed2) {
-        const req2 = getModelRequiredTier(model2Id);
+        const req2 = (model2 as any)?.tier || getModelRequiredTier(model2Id);
         setUpgradeModal({
           isOpen: true,
-          featureName: `Model: ${model2Id}`,
+          featureName: `Model: ${model2?.name || model2Id}`,
           requiredTier: req2 === 'ultimate' ? 'ultimate' : 'pro',
-          reason: `Model ${model2Id} is restricted to ${req2.toUpperCase()} subscribers. Upgrade your plan to run dual benchmarks with this frontier model.`,
+          reason: `Model ${model2?.name || model2Id} is restricted to ${req2.toUpperCase()} subscribers. Upgrade your plan to run dual benchmarks with this frontier model.`,
         });
         return;
       }
@@ -283,8 +283,22 @@ export default function PromptTester() {
                           errorMessage: `Please configure your API key for ${a.name} to benchmark with this provider.`
                         });
                       }
+                      if (!isDesktop) {
+                        const hasAllowed = a.models.some((m) => isModelAllowedForTier(m.id, profile?.plan, (m as any).tier));
+                        if (!hasAllowed) {
+                          const minReq = a.models.some(m => ((m as any).tier || getModelRequiredTier(m.id)) === 'pro') ? 'pro' : 'ultimate';
+                          setUpgradeModal({
+                            isOpen: true,
+                            featureName: a.name,
+                            requiredTier: minReq,
+                            reason: `${a.name} is reserved for ${minReq.toUpperCase()} Plan members. Upgrade to benchmark with this provider.`,
+                          });
+                          setActiveDropdown(null);
+                          return;
+                        }
+                      }
                       setAgentId(a.id);
-                      const firstAllowed = a.models.find((m) => isModelAllowedForTier(m.id, profile?.plan)) || a.models[0];
+                      const firstAllowed = a.models.find((m) => isModelAllowedForTier(m.id, profile?.plan, (m as any).tier)) || a.models[0];
                       setModelId(firstAllowed.id);
                       setActiveDropdown(dropdownId === 'agent1' ? 'model1' : 'model2');
                     }}
@@ -333,7 +347,7 @@ export default function PromptTester() {
                 const freeModels = currentAgent.models.filter((m: any) => (m.tier || getModelRequiredTier(m.id)) === 'free');
 
                 const renderItem = (m: any, tier: 'ultimate' | 'pro' | 'free') => {
-                  const isAllowed = isDesktop || isModelAllowedForTier(m.id, profile?.plan);
+                  const isAllowed = isDesktop || isModelAllowedForTier(m.id, profile?.plan, m.tier);
                   const required = m.tier || getModelRequiredTier(m.id);
                   return (
                     <button
@@ -356,7 +370,7 @@ export default function PromptTester() {
                             isOpen: true,
                             featureName: m.name,
                             requiredTier: required === 'ultimate' ? 'ultimate' : 'pro',
-                            reason: `${m.name} is reserved for ${required.toUpperCase()} Plan members ($${required === 'ultimate' ? '50' : '20'} / month). Upgrade to benchmark with this model.`,
+                            reason: `${m.name} is reserved for ${required.toUpperCase()} Plan members ($${required === 'ultimate' ? '50' : '20'} / 30 days). Upgrade to benchmark with this model.`,
                           });
                           setActiveDropdown(null);
                           return;
@@ -405,7 +419,7 @@ export default function PromptTester() {
                     {ultimateModels.length > 0 && (
                       <div className="flex flex-col gap-0.5">
                         <div className="px-2 pt-1.5 pb-0.5 text-[9px] font-bold uppercase tracking-wider text-teal-400">
-                          Ultimate Tier ($50/mo)
+                          Ultimate Tier ($50 / 30d)
                         </div>
                         {ultimateModels.map((m: any) => renderItem(m, 'ultimate'))}
                       </div>
@@ -413,7 +427,7 @@ export default function PromptTester() {
                     {proModels.length > 0 && (
                       <div className="flex flex-col gap-0.5">
                         <div className="px-2 pt-1.5 pb-0.5 text-[9px] font-bold uppercase tracking-wider text-teal-400">
-                          Pro Tier ($20/mo)
+                          Pro Tier ($20 / 30d)
                         </div>
                         {proModels.map((m: any) => renderItem(m, 'pro'))}
                       </div>
@@ -421,7 +435,7 @@ export default function PromptTester() {
                     {freeModels.length > 0 && (
                       <div className="flex flex-col gap-0.5">
                         <div className="px-2 pt-1.5 pb-0.5 text-[9px] font-bold uppercase tracking-wider text-teal-400">
-                          Free Tier ($0/mo)
+                          Free Tier ($0)
                         </div>
                         {freeModels.map((m: any) => renderItem(m, 'free'))}
                       </div>
@@ -771,7 +785,17 @@ export default function PromptTester() {
       {!isDesktop && (
         <UpgradeModal
           isOpen={upgradeModal.isOpen}
-          onClose={() => setUpgradeModal({ isOpen: false })}
+          onClose={() => {
+            setUpgradeModal({ isOpen: false });
+            if (!isModelAllowedForTier(model1Id, profile?.plan, (model1 as any)?.tier)) {
+              setAgent1Id('gemini');
+              setModel1Id('gemini-3.5-flash-lite');
+            }
+            if (!isModelAllowedForTier(model2Id, profile?.plan, (model2 as any)?.tier)) {
+              setAgent2Id(defaultGroqAgent.id);
+              setModel2Id('qwen/qwen3.8-27b');
+            }
+          }}
           featureName={upgradeModal.featureName}
           requiredTier={upgradeModal.requiredTier}
           reason={upgradeModal.reason}

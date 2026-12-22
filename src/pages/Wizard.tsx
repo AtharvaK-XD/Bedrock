@@ -7,15 +7,29 @@ import { BorderBeam } from 'border-beam';
 import PixelCard from '../components/ui/PixelCard';
 import { EncryptedText } from '../components/ui/encrypted-text';
 import { Button as StatefulButton } from '../components/ui/stateful-button';
-import { generateQuestions, synthesizePrompt, getActiveApiKeys, normalizeQuestions } from '../lib/api';
+import {
+  generateQuestions,
+  synthesizePrompt,
+  getActiveApiKeys,
+  normalizeQuestions,
+  resolveSuggestedTarget,
+  GENERATOR_TARGET_OPTIONS,
+} from '../lib/api';
 import { isQuotaCode, quotaTitle } from '../lib/quotaErrors';
-import type { Question, Answer, IdeaPayload } from '../lib/api';
+import type {
+  Question,
+  Answer,
+  IdeaPayload,
+  NeedsDetailResult,
+  TargetTypeOption,
+} from '../lib/api';
+import { usePromptQuota } from '../lib/usePromptQuota';
 import { openApiKeyModal } from '../lib/apiKeyEvents';
 import { cn } from '../lib/utils';
 import { Input } from '../components/ui/Input';
 import { Label } from '../components/ui/Label';
 import { PageTransition } from '../components/layout/PageTransition';
-import { KeyRound, PanelLeftOpen, ArrowRight } from 'lucide-react';
+import { KeyRound, PanelLeftOpen, ArrowRight, ArrowLeftRight, MessageSquare } from 'lucide-react';
 import { isDesktopApp } from '../lib/platform';
 import { GeneratorHistorySidebar } from '../components/generator/GeneratorHistorySidebar';
 import { addPromptToHistory, syncHistoryFromDb, type HistoryPromptItem } from '../lib/generatorHistory';
@@ -34,11 +48,23 @@ export default function Wizard() {
   const [questions, setQuestions] = useState<Question[]>([]);
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [isSynthesizing, setIsSynthesizing] = useState(false);
+  const [needsDetail, setNeedsDetail] = useState<NeedsDetailResult | null>(null);
+  const [suggestedSwitch, setSuggestedSwitch] = useState<{
+    targetType: TargetTypeOption;
+    label: string;
+    currentLabel: string;
+    pendingAutoSynthesize: boolean;
+    historyId: string;
+  } | null>(null);
+  const { recordPromptUsage } = usePromptQuota();
+  const activeIdeaRef = useRef<string>('');
 
   // Previous Prompts Sidebar State
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('bedrock_generator_sidebar_collapsed') === 'true';
+      const saved = localStorage.getItem('bedrock_generator_sidebar_collapsed');
+      if (saved !== null) return saved === 'true';
+      return typeof window !== 'undefined' && window.innerWidth < 768;
     } catch {
       return false;
     }
@@ -59,10 +85,17 @@ export default function Wizard() {
 
   const handleSelectPrompt = (prompt: HistoryPromptItem) => {
     setActivePromptId(prompt.id);
+    activeIdeaRef.current = (prompt.ideaText || prompt.title || '').trim();
     setIdea(prompt.ideaText || prompt.title);
     if (prompt.targetType) {
       setTargetType(prompt.targetType as IdeaPayload['targetType']);
     }
+    setNeedsDetail(null);
+    setSuggestedSwitch(null);
+    setErrorBanner(null);
+    setQuestions([]);
+    setAnswers({});
+    setStep(1);
     if (prompt.promptText) {
       navigate('/app/result', {
         state: {
@@ -77,11 +110,32 @@ export default function Wizard() {
 
   const handleNewPrompt = () => {
     setActivePromptId(null);
+    activeIdeaRef.current = '';
     setIdea('');
     setQuestions([]);
     setAnswers({});
     setStep(1);
+    setNeedsDetail(null);
+    setSuggestedSwitch(null);
     setErrorBanner(null);
+  };
+
+  const handleIdeaChange = (nextIdea: string) => {
+    setIdea(nextIdea);
+    setNeedsDetail(null);
+    setSuggestedSwitch(null);
+    if (questions.length > 0) setQuestions([]);
+    if (Object.keys(answers).length > 0) setAnswers({});
+    if (step !== 1) setStep(1);
+  };
+
+  const handleTargetTypeChange = (nextTargetType: TargetTypeOption) => {
+    setTargetType(nextTargetType);
+    setNeedsDetail(null);
+    setSuggestedSwitch(null);
+    if (questions.length > 0) setQuestions([]);
+    if (Object.keys(answers).length > 0) setAnswers({});
+    if (step !== 1) setStep(1);
   };
 
   const [errorBanner, setErrorBanner] = useState<{
@@ -106,12 +160,17 @@ export default function Wizard() {
   useEffect(() => {
     if (location.state?.idea) {
       setIdea(location.state.idea);
+      activeIdeaRef.current = String(location.state.idea).trim();
       if (location.state.targetType) {
         setTargetType(location.state.targetType);
       }
       if (location.state.id) {
         setActivePromptId(location.state.id);
       }
+      setNeedsDetail(null);
+      setSuggestedSwitch(null);
+      setQuestions([]);
+      setAnswers({});
       setStep(1);
     }
   }, [location.state]);
@@ -145,9 +204,16 @@ export default function Wizard() {
     return () => cancelAnimationFrame(rafId);
   }, []);
 
-  const handleGenerateQuestions = async () => {
-    if (!idea.trim()) return;
+  const handleGenerateQuestions = async (runOptions?: {
+    force?: boolean;
+    targetTypeOverride?: TargetTypeOption;
+  }) => {
+    const currentIdea = idea;
+    const currentTargetType = runOptions?.targetTypeOverride ?? targetType;
+    if (!currentIdea.trim()) return;
     setErrorBanner(null);
+    setNeedsDetail(null);
+    setSuggestedSwitch(null);
 
     // Desktop BYOK check: Only the Desktop App requires user-added API keys.
     // The website strictly uses developer API keys via the server backend proxy.
@@ -169,16 +235,39 @@ export default function Wizard() {
     setIsGenerating(true);
     const qStartTime = Date.now();
     try {
+      const result = await generateQuestions(
+        { ideaText: currentIdea, targetType: currentTargetType },
+        runOptions?.force === true ? { force: true } : undefined
+      );
+
+      if (result.status === 'needs_detail') {
+        setQuestions([]);
+        setAnswers({});
+        setStep(1);
+        setNeedsDetail(result);
+        return;
+      }
+
+      if (!isDesktopApp()) {
+        recordPromptUsage(1);
+      }
+
+      const trimmedIdea = currentIdea.trim();
+      const reuseExistingId = activeIdeaRef.current === trimmedIdea ? activePromptId : null;
       const createdItem = addPromptToHistory({
-        title: idea.length > 36 ? idea.slice(0, 36) + '...' : idea,
-        ideaText: idea,
-        targetType,
+        id: reuseExistingId || undefined,
+        title: currentIdea.length > 36 ? currentIdea.slice(0, 36) + '...' : currentIdea,
+        ideaText: currentIdea,
+        targetType: currentTargetType,
         isPinned: false,
       });
-      setActivePromptId(createdItem.id);
-      const q = await generateQuestions({ ideaText: idea, targetType });
-      setQuestions(normalizeQuestions(q));
-      setStep(2);
+      const promptId = createdItem.id;
+      activeIdeaRef.current = trimmedIdea;
+      setActivePromptId(promptId);
+
+      const normalizedQuestions = normalizeQuestions(result.questions);
+      setAnswers({});
+      setQuestions(normalizedQuestions);
 
       // Record real execution trace in Neon DB
       recordExecutionTrace({
@@ -188,8 +277,65 @@ export default function Wizard() {
         latency: Date.now() - qStartTime,
         status: 'OK',
       });
+
+      const resolvedSuggestion = resolveSuggestedTarget(result.suggestedProfile);
+      const canSuggestSwitch = Boolean(resolvedSuggestion && resolvedSuggestion.targetType !== currentTargetType);
+      const currentLabel =
+        GENERATOR_TARGET_OPTIONS.find((opt) => opt.id === currentTargetType)?.label || String(currentTargetType);
+
+      if (result.clarity === 'clear' && normalizedQuestions.length === 0) {
+        if (canSuggestSwitch && resolvedSuggestion) {
+          setStep(1);
+          setSuggestedSwitch({
+            targetType: resolvedSuggestion.targetType,
+            label: resolvedSuggestion.label,
+            currentLabel,
+            pendingAutoSynthesize: true,
+            historyId: promptId,
+          });
+          return;
+        }
+
+        setIsSynthesizing(true);
+        setIsGenerating(false);
+        await runSynthesize({
+          ideaText: currentIdea,
+          targetType: currentTargetType,
+          answerList: [],
+          questionList: [],
+          historyId: promptId,
+        });
+        return;
+      }
+
+      if (canSuggestSwitch && resolvedSuggestion) {
+        setSuggestedSwitch({
+          targetType: resolvedSuggestion.targetType,
+          label: resolvedSuggestion.label,
+          currentLabel,
+          pendingAutoSynthesize: false,
+          historyId: promptId,
+        });
+      }
+
+      setStep(2);
     } catch (err: any) {
       console.error('Question generation failed:', err);
+
+      if (err?.code === 'IDEA_NEEDS_DETAIL' || err?.statusCode === 422) {
+        setQuestions([]);
+        setAnswers({});
+        setStep(1);
+        setNeedsDetail({
+          status: 'needs_detail',
+          reason: 'not_a_request',
+          message: err?.message || 'Tell Bedrock what you want to make, and it will ask the right questions.',
+          examples: [],
+          canOverride: false,
+        });
+        return;
+      }
+
       recordExecutionTrace({
         node: 'REQUIREMENTS_EXTRACT',
         model: 'gemini-2.5-flash',
@@ -248,25 +394,32 @@ export default function Wizard() {
     }
   }, [step]);
 
-  const handleSynthesize = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const runSynthesize = async (params: {
+    ideaText: string;
+    targetType: TargetTypeOption;
+    answerList: Answer[];
+    questionList: Question[];
+    historyId?: string | null;
+  }) => {
     setErrorBanner(null);
     setIsSynthesizing(true);
-    const answersArray: Answer[] = Object.entries(answers).map(([questionId, value]) => ({
-      questionId, value
-    }));
     const synthStartTime = Date.now();
     try {
-      const promptText = await synthesizePrompt({ ideaText: idea, targetType }, answersArray, questions);
+      const promptText = await synthesizePrompt(
+        { ideaText: params.ideaText, targetType: params.targetType },
+        params.answerList,
+        params.questionList
+      );
       const latency = Date.now() - synthStartTime;
       const updatedItem = addPromptToHistory({
-        id: activePromptId || undefined,
-        title: idea.length > 36 ? idea.slice(0, 36) + '...' : idea,
-        ideaText: idea,
-        targetType,
+        id: params.historyId || undefined,
+        title: params.ideaText.length > 36 ? params.ideaText.slice(0, 36) + '...' : params.ideaText,
+        ideaText: params.ideaText,
+        targetType: params.targetType,
         promptText,
         isPinned: false,
       });
+      activeIdeaRef.current = params.ideaText.trim();
       setActivePromptId(updatedItem.id);
 
       const currentDefaultModel = getActiveModelSettings().defaultModel || 'gemini-3.5-flash-lite';
@@ -280,17 +433,27 @@ export default function Wizard() {
         status: 'OK',
       });
 
-      navigate('/app/result', { state: { promptText, idea, historyId: updatedItem.id } });
+      navigate('/app/result', {
+        state: {
+          promptText,
+          idea: params.ideaText,
+          historyId: updatedItem.id,
+          targetType: params.targetType,
+        },
+      });
     } catch (err: any) {
       console.error('Prompt synthesis failed:', err);
       const currentDefaultModel = getActiveModelSettings().defaultModel || 'gemini-3.5-flash-lite';
-      recordExecutionTrace({
-        node: 'SYNTHESIS_PIPELINE',
-        model: currentDefaultModel,
-        tokens: 0,
-        latency: Date.now() - synthStartTime,
-        status: 'ERR',
-      });
+      const isNeedsDetailErr = err?.code === 'IDEA_NEEDS_DETAIL' || err?.statusCode === 422;
+      if (!isNeedsDetailErr) {
+        recordExecutionTrace({
+          node: 'SYNTHESIS_PIPELINE',
+          model: currentDefaultModel,
+          tokens: 0,
+          latency: Date.now() - synthStartTime,
+          status: 'ERR',
+        });
+      }
 
       // The server says exactly which limit was hit and what to do about it, so its message is shown as written
       const isQuotaError = isQuotaCode(err?.code) || err?.statusCode === 429;
@@ -322,13 +485,28 @@ export default function Wizard() {
         const isBusy = err?.code === 'AI_BUSY' || err?.code === 'AI_ALL_PROVIDERS_FAILED' || err?.statusCode === 503;
         setErrorBanner({
           type: 'general',
-          title: isBusy ? 'AI Providers Busy' : (err?.title || 'Synthesis Failed'),
+          title: isNeedsDetailErr ? 'More Detail Needed' : isBusy ? 'AI Providers Busy' : (err?.title || 'Synthesis Failed'),
           message: err?.message || 'Bedrock could not complete that request right now. Please try again in a moment.',
         });
       }
     } finally {
       setIsSynthesizing(false);
     }
+  };
+
+  const handleSynthesize = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const answersArray: Answer[] = Object.entries(answers).map(([questionId, value]) => ({
+      questionId,
+      value,
+    }));
+    await runSynthesize({
+      ideaText: idea,
+      targetType,
+      answerList: answersArray,
+      questionList: questions,
+      historyId: activePromptId,
+    });
   };
 
   const isDesktop = isDesktopApp();
@@ -379,10 +557,10 @@ export default function Wizard() {
 
         {/* Main Generator Workspace */}
         <div className={cn(
-          "w-full px-4 sm:px-8",
+          "w-full px-4 sm:px-8 transition-[padding] duration-300",
           isDesktop 
             ? "h-full min-h-full flex flex-col flex-1 py-6" 
-            : "py-6 lg:py-10 min-h-[calc(100vh-80px)]"
+            : cn("py-6 lg:py-10 min-h-[calc(100vh-80px)]", !isSidebarCollapsed && "md:pl-80")
         )}>
         <div className={cn(
           "w-full flex flex-col gap-12 transition-all duration-500",
@@ -418,13 +596,144 @@ export default function Wizard() {
               >
                 <RichInput
                   value={idea}
-                  onChange={setIdea}
-                  onSubmit={handleGenerateQuestions}
+                  onChange={handleIdeaChange}
+                  onSubmit={() => handleGenerateQuestions()}
                   isLoading={isGenerating}
                   targetType={targetType}
-                  onTargetTypeChange={setTargetType}
+                  onTargetTypeChange={handleTargetTypeChange}
                 />
               </BorderBeam>
+
+              {/* Calm Neutral Refusal Panel ("needs_detail") */}
+              <div aria-live="polite" aria-atomic="true">
+                <AnimatePresence>
+                  {needsDetail && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -8, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                      transition={{ duration: 0.22 }}
+                      className="mt-5"
+                      role="status"
+                    >
+                      <div className="rounded-2xl p-4 sm:p-5 border border-white/15 bg-sf-0c0e14/90 backdrop-blur-xl shadow-xl">
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                          <div className="flex items-start gap-3.5 min-w-0">
+                            <div className="w-10 h-10 rounded-xl border border-white/15 bg-white/[0.06] text-zinc-200 flex items-center justify-center shrink-0 mt-0.5">
+                              <MessageSquare className="w-5 h-5" aria-hidden="true" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm text-zinc-100 leading-relaxed font-sans">
+                                {needsDetail.message}
+                              </p>
+                              {needsDetail.examples.length > 0 && (
+                                <div className="mt-3 flex flex-wrap gap-2">
+                                  {needsDetail.examples.map((example) => (
+                                    <button
+                                      key={example}
+                                      type="button"
+                                      onClick={() => {
+                                        setIdea(example);
+                                        setNeedsDetail(null);
+                                      }}
+                                      className="px-3 py-1.5 rounded-xl text-xs font-mono text-zinc-200 bg-white/[0.05] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 transition-colors cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400"
+                                    >
+                                      {example}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {needsDetail.canOverride && (
+                            <button
+                              type="button"
+                              disabled={isGenerating}
+                              onClick={() => handleGenerateQuestions({ force: true })}
+                              className="px-4 py-2 rounded-xl text-xs font-medium text-zinc-200 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 transition-colors cursor-pointer self-end sm:self-start shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400 disabled:opacity-50"
+                            >
+                              Continue anyway
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {/* Suggested Target Type Switch Banner */}
+              <AnimatePresence>
+                {suggestedSwitch && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -8, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                    transition={{ duration: 0.22 }}
+                    className="mt-5"
+                    role="region"
+                    aria-label="Suggested prompt type"
+                  >
+                    <div className="rounded-2xl p-4 sm:p-5 border border-copper-500/30 bg-copper-500/10 backdrop-blur-xl shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                        <div className="w-10 h-10 rounded-xl border border-copper-400/35 bg-copper-500/20 text-copper-300 flex items-center justify-center shrink-0">
+                          <ArrowLeftRight className="w-5 h-5" />
+                        </div>
+                        <p className="text-sm text-white leading-relaxed font-sans">
+                          This looks like {/^[aeiou]/i.test(suggestedSwitch.label) ? 'an' : 'a'}{' '}
+                          <span className="font-semibold text-copper-300">{suggestedSwitch.label}</span> prompt. Switch?
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-end sm:self-center">
+                        <button
+                          type="button"
+                          disabled={isGenerating || isSynthesizing}
+                          onClick={() => {
+                            const nextType = suggestedSwitch.targetType;
+                            setTargetType(nextType);
+                            setSuggestedSwitch(null);
+                            setAnswers({});
+                            handleGenerateQuestions({ targetTypeOverride: nextType });
+                          }}
+                          className="px-4 py-2 rounded-xl text-xs font-semibold font-display bg-copper-500 hover:bg-copper-600 text-white shadow-md shadow-copper-500/25 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400 disabled:opacity-50"
+                        >
+                          Switch to {suggestedSwitch.label}
+                        </button>
+                        {suggestedSwitch.pendingAutoSynthesize ? (
+                          <button
+                            type="button"
+                            disabled={isSynthesizing}
+                            onClick={() => {
+                              const historyId = suggestedSwitch.historyId;
+                              setSuggestedSwitch(null);
+                              runSynthesize({
+                                ideaText: idea,
+                                targetType,
+                                answerList: [],
+                                questionList: [],
+                                historyId,
+                              });
+                            }}
+                            className="px-4 py-2 rounded-xl text-xs font-medium text-zinc-200 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400 disabled:opacity-50"
+                          >
+                            Keep {suggestedSwitch.currentLabel} &amp; generate
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setSuggestedSwitch(null)}
+                            className="px-3.5 py-2 rounded-xl text-xs font-medium text-zinc-300 hover:text-white bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400"
+                          >
+                            Keep {suggestedSwitch.currentLabel}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
               {/* In-App API Key / Error Banner */}
               <AnimatePresence>
@@ -495,6 +804,7 @@ export default function Wizard() {
                           onClick={() => setErrorBanner(null)}
                           className="p-2 rounded-xl text-white/40 hover:text-white hover:bg-white/5 transition-colors cursor-pointer text-xs"
                           title="Dismiss notice"
+                          aria-label="Dismiss notice"
                         >
                           ✕
                         </button>
@@ -526,7 +836,9 @@ export default function Wizard() {
                         Step 02 · Requirements
                       </span>
                       <h3 className="text-3xl font-display font-bold text-white">Clarifying Questions</h3>
-                      <p className="text-lg text-gray-400 mt-2">Let's refine your idea to generate the best possible prompt.</p>
+                      <p className="text-lg text-gray-400 mt-2">
+                        Answer what fits — all questions are optional. Any skipped question is decided and listed under Assumptions.
+                      </p>
                     </div>
                     
                     <form onSubmit={handleSynthesize} className="space-y-12 relative z-10">
@@ -555,29 +867,32 @@ export default function Wizard() {
                               <span className="flex-shrink-0 w-8 h-8 rounded-full bg-white/10 font-mono flex items-center justify-center text-xs font-semibold text-gray-300">
                                 0{idx + 1}
                               </span>
-                              <span className="pt-1 text-white font-medium">{qText}</span>
+                              <span className="pt-1 text-white font-medium">
+                                {qText}
+                                <span className="ml-2 text-xs font-mono text-gray-500 font-normal">(Optional)</span>
+                              </span>
                             </Label>
                             
                             <div className="pl-12">
                               {qType === 'free_text' && (
                                 <Input 
+                                  aria-label={qText}
                                   value={answers[qId] as string || ''}
                                   maxLength={1000}
                                   onChange={(e) => setAnswers(prev => ({ ...prev, [qId]: e.target.value }))}
-                                  placeholder="Your answer..."
+                                  placeholder="Optional — leave blank to skip..."
                                   className="bg-[#111111] border-white/10 text-white placeholder:text-gray-500 hover:border-white/20 focus-visible:bg-white/5 focus-visible:border-copper-500/50"
-                                  required
                                 />
                               )}
                               {qType === 'single_select' && (
                                 <div className="relative">
                                   <select 
+                                    aria-label={qText}
                                     className="flex h-12 w-full appearance-none rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-base text-white transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-500/50 hover:border-white/20"
                                     value={answers[qId] as string || ''}
                                     onChange={(e) => setAnswers(prev => ({ ...prev, [qId]: e.target.value }))}
-                                    required
                                   >
-                                    <option value="" disabled className="bg-sf-1a1a1a text-white">Select an option</option>
+                                    <option value="" className="bg-sf-1a1a1a text-gray-400">Skip (let Bedrock decide)</option>
                                     {qOptions.map(opt => (
                                       <option key={opt} value={opt} className="bg-sf-1a1a1a text-white">{opt}</option>
                                     ))}

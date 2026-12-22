@@ -1,9 +1,10 @@
 import { ANTHROPIC_MODELS_EVENT } from '../../lib/anthropicModels';
 import { getCachedProviderModels, DYNAMIC_MODELS_UPDATED_EVENT } from '../../lib/dynamicModelDiscovery';
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Plus, Check, Lock } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { IdeaPayload } from '../../lib/mockApi';
+import { GENERATOR_TARGET_OPTIONS } from '../../lib/api';
 import { usePromptQuota } from '../../lib/usePromptQuota';
 import { useUserProfile } from '../../lib/useUserProfile';
 import { isModelAllowedForTier, getModelRequiredTier } from '../../lib/subscriptionTiers';
@@ -24,14 +25,7 @@ interface RichInputProps {
   onTargetTypeChange: (type: IdeaPayload['targetType']) => void;
 }
 
-const targetOptions: { id: IdeaPayload['targetType']; label: string; tag: string }[] = [
-  { id: 'coding_agent', label: 'Coding Agent', tag: 'DEV' },
-  { id: 'image_generation', label: 'Image Generation', tag: 'IMG' },
-  { id: 'video_generation', label: 'Video Generation', tag: 'VIDEO' },
-  { id: 'freelancer_brief', label: 'Freelancer', tag: 'BRIEF' },
-  { id: 'hackathon_pitch', label: 'Hackathon', tag: 'PITCH' },
-  { id: 'no_code', label: 'No-Code', tag: 'NOCODE' },
-];
+const targetOptions = GENERATOR_TARGET_OPTIONS;
 
 export interface AgentModel {
   id: string;
@@ -309,7 +303,6 @@ export function RichInput({
     isFreeTier,
     isWeeklyLimitReached,
     isLimitReached,
-    recordPromptUsage,
   } = usePromptQuota();
 
   const [showQuotaModal, setShowQuotaModal] = useState(false);
@@ -335,14 +328,19 @@ export function RichInput({
         }
       }
 
-      if (!isDesktop && isLimitReached) {
-        setShowQuotaModal(true);
-        return;
-      }
-
       if (!isDesktop) {
-        const allowed = recordPromptUsage(1);
-        if (!allowed) {
+        if (selectedModelId !== 'auto' && !isModelAllowedForTier(selectedModelId, profile?.plan)) {
+          const req = getModelRequiredTier(selectedModelId);
+          setUpgradeModal({
+            isOpen: true,
+            featureName: selectedModel.name,
+            requiredTier: req === 'ultimate' ? 'ultimate' : 'pro',
+            reason: `${selectedModel.name} requires an active ${req.toUpperCase()} Plan. Upgrade your plan to get full access.`,
+          });
+          return;
+        }
+
+        if (isLimitReached) {
           setShowQuotaModal(true);
           return;
         }
@@ -381,6 +379,19 @@ export function RichInput({
     requiredTier?: 'pro' | 'ultimate';
     reason?: string;
   }>({ isOpen: false });
+
+  const resetToUniversal = useCallback(() => {
+    setSelectedAgentId('universal');
+    setSelectedModelId('auto');
+  }, []);
+
+  // Safety fallback: On web, ensure unentitled models cannot remain selected
+  useEffect(() => {
+    if (isDesktop) return;
+    if (selectedModelId !== 'auto' && !isModelAllowedForTier(selectedModelId, profile?.plan)) {
+      resetToUniversal();
+    }
+  }, [isDesktop, profile?.plan, selectedModelId, resetToUniversal]);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -538,32 +549,55 @@ export function RichInput({
                   data-lenis-prevent="true"
                   onWheel={(e) => e.stopPropagation()}
                 >
-                  {activeAiAgents.map((agent) => (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedAgentId(agent.id);
-                        const firstAllowed = agent.models.find((m) => isModelAllowedForTier(m.id, profile?.plan)) || agent.models[0];
-                        setSelectedModelId(firstAllowed.id);
-                        // Once user selects the provider, immediately open model chooser!
-                        setActiveDropdown('model');
-                      }}
-                      className={cn(
-                        "w-full flex items-center justify-between gap-3 px-3 py-2 text-left rounded-xl transition-all duration-150",
-                        selectedAgentId === agent.id ? "bg-white/10 text-white" : "hover:bg-white/5 text-zinc-300 hover:text-white"
-                      )}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <AgentIcon agent={agent} className="w-5 h-5 shrink-0" badgeClassName="w-5 h-5" />
-                        <div className="min-w-0">
-                          <div className="text-xs sm:text-sm font-medium truncate">{agent.name}</div>
-                          <div className="text-[11px] text-zinc-500 mt-0.5 truncate">{agent.description}</div>
+                  {activeAiAgents.map((agent) => {
+                    const hasAllowed = isDesktop || agent.models.some((m) => isModelAllowedForTier(m.id, profile?.plan, (m as AgentModel).tier));
+                    const minRequired = agent.models.some(m => ((m as AgentModel).tier || getModelRequiredTier(m.id)) === 'pro') ? 'pro' : 'ultimate';
+
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        onClick={() => {
+                          if (!isDesktop && !hasAllowed) {
+                            setUpgradeModal({
+                              isOpen: true,
+                              featureName: agent.name,
+                              requiredTier: minRequired,
+                              reason: `${agent.name} models require an active ${minRequired.toUpperCase()} Plan ($${minRequired === 'ultimate' ? '50' : '20'} / 30 days). Upgrade your plan to get full access.`,
+                            });
+                            setActiveDropdown(null);
+                            return;
+                          }
+                          setSelectedAgentId(agent.id);
+                          const firstAllowed = agent.models.find((m) => isModelAllowedForTier(m.id, profile?.plan, (m as AgentModel).tier)) || agent.models[0];
+                          setSelectedModelId(firstAllowed.id);
+                          // Once user selects the provider, immediately open model chooser!
+                          setActiveDropdown('model');
+                        }}
+                        className={cn(
+                          "w-full flex items-center justify-between gap-3 px-3 py-2 text-left rounded-xl transition-all duration-150",
+                          selectedAgentId === agent.id ? "bg-white/10 text-white" : "hover:bg-white/5 text-zinc-300 hover:text-white"
+                        )}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <AgentIcon agent={agent} className="w-5 h-5 shrink-0" badgeClassName="w-5 h-5" />
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-medium truncate">{agent.name}</div>
+                            <div className="text-[11px] text-zinc-500 mt-0.5 truncate">{agent.description}</div>
+                          </div>
                         </div>
-                      </div>
-                      {selectedAgentId === agent.id && <Check className="w-4 h-4 text-teal-400 shrink-0" />}
-                    </button>
-                  ))}
+                        <div className="flex items-center gap-2 shrink-0">
+                          {!isDesktop && !hasAllowed && (
+                            <span className="text-[10px] font-mono text-zinc-400 flex items-center gap-1">
+                              <Lock className="w-2.5 h-2.5 text-zinc-400" />
+                              <span className="uppercase">{minRequired}</span>
+                            </span>
+                          )}
+                          {selectedAgentId === agent.id && <Check className="w-4 h-4 text-teal-400 shrink-0" />}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -602,7 +636,7 @@ export function RichInput({
               );
 
               const renderModelButton = (model: AgentModel, tierType: 'ultimate' | 'pro' | 'free') => {
-                const isAllowed = isDesktop || isModelAllowedForTier(model.id, profile?.plan);
+                const isAllowed = isDesktop || isModelAllowedForTier(model.id, profile?.plan, (model as AgentModel).tier);
                 const required = model.tier || getModelRequiredTier(model.id);
                 const isSelected = selectedModelId === model.id;
 
@@ -616,7 +650,7 @@ export function RichInput({
                           isOpen: true,
                           featureName: model.name,
                           requiredTier: required === 'ultimate' ? 'ultimate' : 'pro',
-                          reason: `${model.name} requires an active ${required.toUpperCase()} Plan ($${required === 'ultimate' ? '50' : '20'} / month). Upgrade your plan to get full access.`,
+                          reason: `${model.name} requires an active ${required.toUpperCase()} Plan ($${required === 'ultimate' ? '50' : '20'} / 30 days). Upgrade your plan to get full access.`,
                         });
                         setActiveDropdown(null);
                         return;
@@ -700,7 +734,7 @@ export function RichInput({
                           <div className="flex flex-col gap-0.5 mb-1.5">
                             <div className="flex items-center justify-between px-2 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-teal-400">
                               <span>Ultimate Tier</span>
-                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$50/mo</span>
+                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$50 / 30d</span>
                             </div>
                             {ultimateModels.map((m) => renderModelButton(m as AgentModel, 'ultimate'))}
                           </div>
@@ -711,7 +745,7 @@ export function RichInput({
                           <div className="flex flex-col gap-0.5 mb-1.5">
                             <div className="flex items-center justify-between px-2 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-teal-400">
                               <span>Pro Tier</span>
-                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$20/mo</span>
+                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$20 / 30d</span>
                             </div>
                             {proModels.map((m) => renderModelButton(m as AgentModel, 'pro'))}
                           </div>
@@ -722,7 +756,7 @@ export function RichInput({
                           <div className="flex flex-col gap-0.5">
                             <div className="flex items-center justify-between px-2 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-teal-400">
                               <span>Free Tier</span>
-                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$0/mo</span>
+                              <span className="text-[9px] font-mono text-zinc-500 font-normal">$0</span>
                             </div>
                             {freeModels.map((m) => renderModelButton(m as AgentModel, 'free'))}
                           </div>
@@ -856,7 +890,10 @@ export function RichInput({
       {!isDesktopApp() && (
         <UpgradeModal
           isOpen={upgradeModal.isOpen}
-          onClose={() => setUpgradeModal({ isOpen: false })}
+          onClose={() => {
+            setUpgradeModal({ isOpen: false });
+            resetToUniversal();
+          }}
           featureName={upgradeModal.featureName}
           requiredTier={upgradeModal.requiredTier}
           reason={upgradeModal.reason}

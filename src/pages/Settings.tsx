@@ -963,7 +963,7 @@ export default function Settings() {
                                             isOpen: true,
                                             featureName: model.name,
                                             requiredTier: reqTier === 'ultimate' ? 'ultimate' : 'pro',
-                                            reason: `${model.name} is reserved for ${reqTier.toUpperCase()} Plan members ($${reqTier === 'ultimate' ? '50' : '20'} / month). Upgrade your plan to set it as default.`,
+                                            reason: `${model.name} is reserved for ${reqTier.toUpperCase()} Plan members ($${reqTier === 'ultimate' ? '50' : '20'} / 30 days). Upgrade your plan to set it as default.`,
                                           });
                                           setModelDropdownOpen(false);
                                           return;

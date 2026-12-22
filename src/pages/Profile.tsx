@@ -1443,7 +1443,7 @@ export default function Profile() {
                       <div>
                         <h3 className="text-2xl font-bold font-display text-white">Bedrock Ultimate</h3>
                         <p className="text-3xl font-bold text-white mt-2">
-                          {planPriceLabel('ultimate')} <span className="text-xs text-gray-400 font-normal">/ month</span>
+                          {planPriceLabel('ultimate')} <span className="text-xs text-gray-400 font-normal">/ 30 days</span>
                         </p>
                         <p className="text-xs text-gray-400 mt-2 font-sans">Unleash frontier flagship intelligence: Claude Opus 5.5, GPT-6 Astra, and OpenAI o1.</p>
                       </div>
@@ -1487,7 +1487,7 @@ export default function Profile() {
                       <div>
                         <h3 className="text-2xl font-bold font-display text-white">Bedrock Pro</h3>
                         <p className="text-3xl font-bold text-white mt-2">
-                          {planPriceLabel('pro')} <span className="text-xs text-gray-400 font-normal">/ month</span>
+                          {planPriceLabel('pro')} <span className="text-xs text-gray-400 font-normal">/ 30 days</span>
                         </p>
                         <p className="text-xs text-gray-400 mt-2 font-sans">Designed for high-throughput AI builders & production teams.</p>
                       </div>
@@ -1495,7 +1495,7 @@ export default function Profile() {
                       <div className="space-y-2.5 text-xs text-gray-300">
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
-                          <span>Unlimited Monthly Tokens</span>
+                          <span>Unlimited Prompt Generations</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
@@ -1503,7 +1503,7 @@ export default function Profile() {
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
-                          <span>Unlimited Pipeline Depth</span>
+                          <span>10 DAG Canvas Nodes</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>

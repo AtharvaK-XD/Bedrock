@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { PageTransition } from '../components/layout/PageTransition';
@@ -36,6 +36,7 @@ import {
   Video as VideoIcon
 } from 'lucide-react';
 import { ExportModal } from '../components/ui/ExportModal';
+import { useDialogBehavior } from '../lib/useDialogBehavior';
 
 const TARGET_TYPE_MAP: Record<string, { label: string; icon: any; color: string; badgeBg: string }> = {
   coding_agent: {
@@ -80,17 +81,35 @@ const TARGET_TYPE_MAP: Record<string, { label: string; icon: any; color: string;
     color: 'text-amber-400',
     badgeBg: 'bg-amber-500/10 border-amber-500/20 text-amber-300'
   },
+  freelance_brief: {
+    label: 'Freelance Brief',
+    icon: Briefcase,
+    color: 'text-purple-400',
+    badgeBg: 'bg-purple-500/10 border-purple-500/20 text-purple-300'
+  },
   freelance_sow: {
     label: 'Freelance SOW',
     icon: Briefcase,
     color: 'text-purple-400',
     badgeBg: 'bg-purple-500/10 border-purple-500/20 text-purple-300'
   },
+  hackathon_pitch: {
+    label: 'Hackathon Pitch',
+    icon: Rocket,
+    color: 'text-rose-400',
+    badgeBg: 'bg-rose-500/10 border-rose-500/20 text-rose-300'
+  },
   hackathon_mvp: {
     label: 'Hackathon MVP',
     icon: Rocket,
     color: 'text-rose-400',
     badgeBg: 'bg-rose-500/10 border-rose-500/20 text-rose-300'
+  },
+  writing: {
+    label: 'Writing & Copy',
+    icon: FileText,
+    color: 'text-amber-400',
+    badgeBg: 'bg-amber-500/10 border-amber-500/20 text-amber-300'
   }
 };
 
@@ -119,6 +138,8 @@ export default function HistoryPage() {
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
+  const clearModalRef = useRef<HTMLDivElement>(null);
+  useDialogBehavior(clearModalRef, isDeletingAll, () => setIsDeletingAll(false));
   const [exportingHistoryItem, setExportingHistoryItem] = useState<HistoryPromptItem | null>(null);
 
   // Sync with storage and background db sync
@@ -198,13 +219,15 @@ export default function HistoryPage() {
   };
 
   const handleExportJSON = () => {
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(items, null, 2));
+    const blob = new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
     const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute("href", dataStr);
+    downloadAnchor.setAttribute("href", url);
     downloadAnchor.setAttribute("download", `bedrock-prompt-history-${new Date().toISOString().slice(0, 10)}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleCopyText = (text: string, id: string) => {
@@ -322,6 +345,10 @@ export default function HistoryPage() {
               onWheel={(e) => e.stopPropagation()}
             >
               <motion.div
+                ref={clearModalRef}
+                role="alertdialog"
+                aria-modal="true"
+                aria-label="Clear prompt history"
                 initial={{ scale: 0.95, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 exit={{ scale: 0.95, opacity: 0 }}

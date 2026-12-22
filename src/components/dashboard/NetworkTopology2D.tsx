@@ -43,9 +43,12 @@ export function NetworkTopology2D({ traces = [] }: { traces?: UserTraceItem[] })
   // Aggregate user traces per model group truthfully
   const modelStats = useMemo(() => {
     const aggregate = (matchTerms: string[]) => {
-      const matching = traces.filter((t) =>
-        matchTerms.some((term) => t.model.toLowerCase().includes(term))
-      );
+      const matching = traces.filter((t) => {
+        const lower = t.model.toLowerCase();
+        const include = matchTerms.filter((term) => !term.startsWith('!'));
+        const exclude = matchTerms.filter((term) => term.startsWith('!')).map((term) => term.slice(1));
+        return include.some((term) => lower.includes(term)) && !exclude.some((term) => lower.includes(term));
+      });
       const runs = matching.length;
       const tokens = matching.reduce((sum, t) => sum + (t.tokens || 0), 0);
       const failures = matching.filter((t) => t.status !== 'OK').length;
@@ -55,10 +58,10 @@ export function NetworkTopology2D({ traces = [] }: { traces?: UserTraceItem[] })
     };
 
     return {
-      llama: aggregate(['llama', 'groq', 'mixtral']),
+      llama: aggregate(['llama', 'groq', 'mixtral', 'gpt-oss', 'qwen']),
       gemini: aggregate(['gemini', 'google']),
       claude: aggregate(['claude', 'anthropic']),
-      openai: aggregate(['gpt', 'openai', 'o1', 'o3']),
+      openai: aggregate(['gpt', 'openai', 'o1', 'o3', '!gpt-oss']),
     };
   }, [traces]);
 

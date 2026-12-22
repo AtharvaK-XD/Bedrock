@@ -23,7 +23,8 @@ export const AI_PROVIDERS: ProviderTarget[] = [
   },
   {
     id: 'gemini-flash',
-    name: 'Google Gemini 2.5 Flash',
+    // The model is Google's moving "latest" alias, so the name must not claim a version
+    name: 'Google Gemini Flash (latest)',
     model: 'gemini-flash-latest',
     provider: 'gemini',
     priority: 1,

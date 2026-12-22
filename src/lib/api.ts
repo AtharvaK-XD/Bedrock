@@ -1,16 +1,25 @@
 import {
-  BEDROCK_CORE_GUARDRAILS,
+  FINAL_INTEGRITY_CHECK,
+  buildSynthesisSystemPrompt,
   buildRefineSystemPrompt,
   extractRefineResult,
   sanitizeRenderedPrompt,
 } from './aiPrompts';
+import { FORCED_REQUEST_RULE } from './questionPrompts';
 import { getMasterRolePrompt } from './masterRolePrompts';
+import { checkIdeaInput, type InputGateReason } from './inputGate';
 import {
   getUseCaseProfile,
   classifyUseCase,
   validatePromptAgainstForbiddenTerms,
   USE_CASE_PROFILES,
+  NEUTRAL_QUESTIONS,
+  fallbackQuestionsFor,
+  parseQuestionReply,
+  suggestProfile,
+  roleKey,
   type UseCaseProfileId,
+  type QuestionReply,
 } from './useCaseProfiles';
 import {
   callLLM,
@@ -31,6 +40,7 @@ import {
   detectForbiddenTerms,
   isIdeaRequestingCode,
   normalizeQuestions,
+  inferRoleFromDocument,
   type ValidationResult,
   type ValidationIssue,
 } from './validation';
@@ -68,6 +78,9 @@ export {
   classifyUseCase,
   validatePromptAgainstForbiddenTerms,
   USE_CASE_PROFILES,
+  NEUTRAL_QUESTIONS,
+  fallbackQuestionsFor,
+  parseQuestionReply,
   validateSynthesisOutput,
   validateQuestionsOutput,
   buildRepairMessage,
@@ -96,6 +109,67 @@ export type TargetTypeOption =
 export interface IdeaPayload {
   ideaText: string;
   targetType: TargetTypeOption;
+}
+
+export type QuestionClarity = 'vague' | 'partial' | 'clear';
+
+export interface QuestionsSuccessResult {
+  status: 'questions';
+  clarity: QuestionClarity;
+  questions: Question[];
+  suggestedProfile?: string;
+}
+
+export interface NeedsDetailResult {
+  status: 'needs_detail';
+  reason: string;
+  message: string;
+  examples: string[];
+  canOverride: boolean;
+}
+
+export type GenerateQuestionsResult = QuestionsSuccessResult | NeedsDetailResult;
+
+export interface GenerateQuestionsOptions {
+  force?: boolean;
+}
+
+export const GENERATOR_TARGET_OPTIONS: ReadonlyArray<{ id: TargetTypeOption; label: string; tag: string }> = [
+  { id: 'coding_agent', label: 'Coding Agent', tag: 'DEV' },
+  { id: 'image_generation', label: 'Image Generation', tag: 'IMG' },
+  { id: 'video_generation', label: 'Video Generation', tag: 'VIDEO' },
+  { id: 'freelancer_brief', label: 'Freelancer', tag: 'BRIEF' },
+  { id: 'hackathon_pitch', label: 'Hackathon', tag: 'PITCH' },
+  { id: 'no_code', label: 'No-Code', tag: 'NOCODE' },
+];
+
+const SUGGESTED_PROFILE_MAP: Record<string, TargetTypeOption> = {
+  'coding-agent': 'coding_agent',
+  coding_agent: 'coding_agent',
+  'image-prompt': 'image_generation',
+  image_generation: 'image_generation',
+  'video-generation': 'video_generation',
+  video_generation: 'video_generation',
+  'freelance-brief': 'freelancer_brief',
+  freelancer_brief: 'freelancer_brief',
+  pitch: 'hackathon_pitch',
+  hackathon_pitch: 'hackathon_pitch',
+  'no-code': 'no_code',
+  no_code: 'no_code',
+  // 'writing' is omitted while the Generator target picker does not offer a Writing option.
+};
+
+export interface SuggestedTargetSwitch {
+  targetType: TargetTypeOption;
+  label: string;
+}
+
+export function resolveSuggestedTarget(suggestedProfile?: string | null): SuggestedTargetSwitch | null {
+  if (!suggestedProfile || typeof suggestedProfile !== 'string') return null;
+  const targetId = SUGGESTED_PROFILE_MAP[suggestedProfile.trim().toLowerCase()];
+  if (!targetId) return null;
+  const option = GENERATOR_TARGET_OPTIONS.find((item) => item.id === targetId);
+  return option ? { targetType: option.id, label: option.label } : null;
 }
 
 export interface Question {
@@ -684,6 +758,7 @@ export async function callClientAi(
     targetType?: string;
     userIdea?: string;
     validateAndRetry?: boolean;
+    force?: boolean;
   }
 ): Promise<string> {
   const model = options?.preferredModel || 'auto';
@@ -697,12 +772,76 @@ export async function callClientAi(
     targetType: options?.targetType,
     userIdea: options?.userIdea,
     validateAndRetry: options?.validateAndRetry,
+    force: options?.force,
   });
 }
 
-function getFallbackQuestions(targetType: IdeaPayload['targetType']): Question[] {
+function getFallbackQuestions(targetType: IdeaPayload['targetType'], ideaText = ''): Question[] {
   const profile = getUseCaseProfile(targetType);
-  return (profile.fallbackQuestions as Question[]) || [];
+  return fallbackQuestionsFor(ideaText, profile) as Question[];
+}
+
+const IDEA_GATE_MESSAGE = 'Tell Bedrock what you want to make, and it will ask the right questions.';
+const INSTRUCTION_GATE_MESSAGE =
+  'Tell Bedrock what to change in the prompt, for example "make it shorter" or "add a section about testing".';
+
+const IDEA_GATE_EXAMPLES: Record<UseCaseProfileId, [string, string, string]> = {
+  coding_agent: [
+    'A booking site for my hair salon',
+    'A to-do app with reminders for my team',
+    'A script that renames my photos by date',
+  ],
+  image_generation: [
+    'A logo for my cafe',
+    'A poster of a lighthouse in a storm',
+    'A product photo of a leather bag',
+  ],
+  video_generation: [
+    'A 10-second clip of rain on a neon street',
+    'A product video for my running shoes',
+    'A drone flight over a mountain lake',
+  ],
+  writing: [
+    'A blog post about working from home',
+    "A speech for my sister's wedding",
+    'A newsletter about local food',
+  ],
+  freelance_brief: [
+    'A contract for designing a restaurant logo',
+    'A brief for a 5-page company website',
+    'An agreement for writing 10 blog articles',
+  ],
+  hackathon_pitch: [
+    'A pitch for an app that reduces food waste',
+    'A hackathon demo that helps nurses plan shifts',
+    'An investor pitch for my bike repair service',
+  ],
+  no_code: [
+    'A membership app for my gym in Bubble',
+    'A client portal without writing code',
+    'An app to track orders for my bakery',
+  ],
+};
+
+function buildLocalNeedsDetail(
+  reason: InputGateReason | 'not_a_request',
+  targetType: TargetTypeOption
+): NeedsDetailResult {
+  const key = roleKey(targetType);
+  return {
+    status: 'needs_detail',
+    reason,
+    message: IDEA_GATE_MESSAGE,
+    examples: IDEA_GATE_EXAMPLES[key] || IDEA_GATE_EXAMPLES.coding_agent,
+    // Only the model's opinion can be overruled; the fixed gate catches text that is certainly not an idea.
+    canOverride: reason === 'not_a_request',
+  };
+}
+
+function needsDetailApiError(message = IDEA_GATE_MESSAGE): ApiError {
+  const err = new ApiError(message, false, 'Bedrock Cloud', 422);
+  (err as any).code = 'IDEA_NEEDS_DETAIL';
+  return err;
 }
 
 export async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -822,8 +961,19 @@ export async function readStructuredServerError(response: Response): Promise<Api
   return buildServerErrorFromPayload(body, response.status, headerRetry);
 }
 
-export const generateQuestions = async (payload: IdeaPayload): Promise<Question[]> => {
+export const generateQuestions = async (
+  payload: IdeaPayload,
+  options?: GenerateQuestionsOptions
+): Promise<GenerateQuestionsResult> => {
   let serverBusyErrorResult: ApiError | null = null;
+  const requestBody: Record<string, unknown> = {
+    ideaText: payload.ideaText,
+    targetType: payload.targetType,
+    responseVersion: 2,
+  };
+  if (options?.force === true) {
+    requestBody.force = true;
+  }
 
   // 1. Try secure server-side generation first
   try {
@@ -831,25 +981,81 @@ export const generateQuestions = async (payload: IdeaPayload): Promise<Question[
     const response = await fetch('/api/ai/generate-questions', {
       method: 'POST',
       headers: authHeaders,
-      body: JSON.stringify({ ideaText: payload.ideaText, targetType: payload.targetType }),
+      body: JSON.stringify(requestBody),
     });
 
     if (response.ok) {
       const data = await response.json();
-      const normalized = normalizeQuestions(data);
-      if (normalized.length > 0) {
-        return normalized;
+
+      // Check status BEFORE normalizeQuestions so a refusal object is never coerced into a broken question card.
+      if (data && !Array.isArray(data) && typeof data === 'object' && data.status === 'needs_detail') {
+        return {
+          status: 'needs_detail',
+          reason: typeof data.reason === 'string' && data.reason.trim() ? data.reason.trim() : 'not_a_request',
+          message:
+            typeof data.message === 'string' && data.message.trim()
+              ? data.message.trim()
+              : 'Tell Bedrock what you want to make, and it will ask the right questions.',
+          examples: Array.isArray(data.examples) ? data.examples.map(String).filter(Boolean) : [],
+          canOverride: data.canOverride === true,
+        };
+      }
+
+      if (data && !Array.isArray(data) && typeof data === 'object' && data.status === 'questions') {
+        const clarity: QuestionClarity =
+          data.clarity === 'partial' || data.clarity === 'clear' ? data.clarity : 'vague';
+        const rawQuestions = Array.isArray(data.questions) ? data.questions : [];
+        const normalized = normalizeQuestions(rawQuestions);
+        if (normalized.length > 0 || clarity === 'clear') {
+          const suggestedProfile =
+            typeof data.suggestedProfile === 'string' && data.suggestedProfile.trim()
+              ? data.suggestedProfile.trim()
+              : undefined;
+          return {
+            status: 'questions',
+            clarity,
+            questions: normalized,
+            ...(suggestedProfile ? { suggestedProfile } : {}),
+          };
+        }
+      } else if (Array.isArray(data)) {
+        // Backward compatibility: older server payloads return a plain array of questions.
+        const normalized = normalizeQuestions(data);
+        if (normalized.length > 0) {
+          return {
+            status: 'questions',
+            clarity: 'vague',
+            questions: normalized,
+          };
+        }
       }
     } else if (response.status === 429) {
       throw await quotaApiError(response);
+    } else if (response.status === 422) {
+      const err = await readStructuredServerError(response);
+      if ((err as any)?.code === 'IDEA_NEEDS_DETAIL' || err?.statusCode === 422) {
+        throw err;
+      }
     } else if (response.status === 503) {
       serverBusyErrorResult = await readStructuredServerError(response);
     }
   } catch (backendErr: any) {
-    if (backendErr?.code === 'FREE_TIER_QUOTA_EXCEEDED' || backendErr?.statusCode === 429) {
+    if (
+      backendErr?.code === 'FREE_TIER_QUOTA_EXCEEDED' ||
+      backendErr?.statusCode === 429 ||
+      backendErr?.code === 'IDEA_NEEDS_DETAIL' ||
+      backendErr?.statusCode === 422
+    ) {
       throw backendErr;
     }
     console.warn('[Bedrock] Server generation not available, falling back:', backendErr);
+  }
+
+  // Always run the fixed local gate before any provider call or built-in fallback questions,
+  // even when "Continue anyway" (`force: true`) is set or when the server is unreachable.
+  const localGate = checkIdeaInput(payload.ideaText);
+  if (!localGate.ok) {
+    return buildLocalNeedsDetail(localGate.reason, payload.targetType);
   }
 
   // 2. Client fallback if client keys configured (Strictly Desktop App only)
@@ -861,20 +1067,14 @@ export const generateQuestions = async (payload: IdeaPayload): Promise<Question[
 
     if (hasClientKey) {
       const profile = getUseCaseProfile(payload.targetType);
-      const systemPrompt = profile.questionPrompt;
+      const systemPrompt = [
+        profile.questionPrompt,
+        options?.force === true ? FORCED_REQUEST_RULE : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
-      const fewShotSection = profile.fewShotExamples.length > 0
-        ? `\n\nFEW-SHOT EXAMPLES:\n` + profile.fewShotExamples.map((ex, idx) => `Example ${idx + 1}: ${ex.title}\nUser Input: ${ex.inputIdea}\nClarifying Questions:\n${JSON.stringify((ex.clarifyingQuestions || []).map((q: { id: string; questionText: string; questionType: string; options?: string[] }) => ({ id: q.id, questionText: q.questionText, questionType: q.questionType, options: q.options })), null, 2)}`).join('\n\n')
-        : '';
-
-      const userPrompt = `TARGET USE CASE: ${profile.name} (${profile.tag})
-DESCRIPTION: ${profile.description}
-${fewShotSection}
-
-Initial User Project Idea:
-${payload.ideaText}
-
-Generate exactly 3 to 4 essential clarifying questions as a JSON array tailored specifically to this mode's purpose.`;
+      const userPrompt = `Selected Profile: ${profile.name}\n\nProject Idea: ${payload.ideaText}`;
 
       try {
         const raw = await callClientAi(userPrompt, systemPrompt, {
@@ -883,30 +1083,55 @@ Generate exactly 3 to 4 essential clarifying questions as a JSON array tailored 
           targetType: payload.targetType,
           userIdea: payload.ideaText,
           validateAndRetry: true,
+          force: options?.force,
         });
 
-        const qVal = validateQuestionsOutput(raw, payload.targetType, payload.ideaText);
-        if (qVal.isValid && qVal.data && qVal.data.length > 0) {
-          return normalizeQuestions(qVal.data);
+        const reply = parseQuestionReply(raw);
+        if (reply.intent === 'not_a_request' && options?.force !== true) {
+          return buildLocalNeedsDetail('not_a_request', payload.targetType);
         }
 
-        const cleaned = raw
-          .replace(/^```json\s*/i, '')
-          .replace(/^```\s*/i, '')
-          .replace(/\s*```$/i, '')
-          .trim();
+        const QUESTION_COUNT: Record<QuestionReply['clarity'], { min: number; max: number }> = {
+          vague: { min: 2, max: 4 },
+          partial: { min: 1, max: 3 },
+          clear: { min: 0, max: 1 },
+        };
+        const clarity: QuestionClarity = options?.force === true ? 'vague' : reply.clarity;
+        const { min, max } = QUESTION_COUNT[clarity];
+        let questions = normalizeQuestions(reply.questions).slice(0, max);
 
-        const parsed = JSON.parse(cleaned);
-        const normalized = normalizeQuestions(parsed);
-        if (normalized.length > 0) {
-          return normalized;
+        const qCheck = validateQuestionsOutput(
+          JSON.stringify({ intent: 'request', clarity, questions }),
+          payload.targetType,
+          payload.ideaText,
+          options?.force === true ? { force: true } : undefined
+        );
+        if (clarity === 'clear' && !qCheck.isValid) {
+          questions = [];
+        } else if (!qCheck.isValid || questions.length < min) {
+          throw new Error(
+            `Questions failed validation (${qCheck.issues.map((i) => i.message).join('; ')})`
+          );
         }
+
+        const suggested = suggestProfile(payload.ideaText, payload.targetType);
+        const suggestedProfile = suggested && suggested !== profile.id ? suggested : undefined;
+        return {
+          status: 'questions',
+          clarity,
+          questions,
+          ...(suggestedProfile ? { suggestedProfile } : {}),
+        };
       } catch (err: any) {
         if (err.isApiKeyError) {
           throw err;
         }
-        console.warn('[Bedrock] Direct question generation parse error, falling back to curated questions:', err);
-        return getFallbackQuestions(payload.targetType);
+        console.warn('[Bedrock] Direct question generation parse error, falling back to neutral/domain questions:', err);
+        return {
+          status: 'questions',
+          clarity: 'vague',
+          questions: getFallbackQuestions(payload.targetType, payload.ideaText),
+        };
       }
     }
 
@@ -919,9 +1144,13 @@ Generate exactly 3 to 4 essential clarifying questions as a JSON array tailored 
     );
   }
 
-  // On the website, fallback to curated questions if backend had a temporary parse error
+  // On the website, fallback to neutral/domain questions if backend had a temporary failure
   if (serverBusyErrorResult) throw serverBusyErrorResult;
-  return getFallbackQuestions(payload.targetType);
+  return {
+    status: 'questions',
+    clarity: 'vague',
+    questions: getFallbackQuestions(payload.targetType, payload.ideaText),
+  };
 };
 
 export const synthesizePrompt = async (
@@ -935,99 +1164,37 @@ export const synthesizePrompt = async (
     keys.geminiKey || keys.groqKey || keys.openAiKey || keys.openRouterKey || keys.huggingFaceKey
   );
 
-  const answersText = answers
-    .map((a) => {
-      const q = questions.find((item) => item.id === a.questionId);
-      return `Q: ${q?.questionText || a.questionId}\nA: ${Array.isArray(a.value) ? a.value.join(', ') : a.value}`;
-    })
-    .join('\n\n');
+  const textOf = (a: Answer) =>
+    Array.isArray(a.value) ? a.value.filter((v) => String(v).trim()).join(', ') : String(a.value || '').trim();
+  const givenAnswers = answers.filter((a) => textOf(a));
+  const openQuestions = [
+    ...questions
+      .filter((q) => q.questionText && !givenAnswers.some((a) => a.questionId === q.id))
+      .map((q) => q.questionText),
+    ...answers
+      .filter((a) => !textOf(a) && !questions.some((q) => q.id === a.questionId))
+      .map((a) => a.questionId),
+  ];
 
-  const systemPrompt = `You are an elite principal software architect and prompt engineering director.
-Your mission is to generate a world-class, bespoke engineering specification and operational prompt tailored precisely to the user's project idea, target platform, and domain.
-
-${BEDROCK_CORE_GUARDRAILS}
-
-CRITICAL ARCHITECTURAL & FORMATTING DIRECTIVES:
-1. BAN ON COOKIE-CUTTER REPETITION:
-   - DO NOT use generic, robotic templates (e.g. NEVER default to the rigid "1. Executive Summary & Core Objective" 5-section boilerplate).
-   - Tailor the structural anatomy of the document directly to the project domain, complexity, and target audience.
-
-2. DYNAMICALLY SELECT THE OPTIMAL BLUEPRINT FORMAT:
-   - For Coding Agents (Cursor / Windsurf / Claude / Copilot):
-     Structure as an elite Agent Rulebook (.cursorrules / System Directive):
-     * Role Definition & Architectural Philosophy
-     * Master System Prompt block (encapsulated in a copy-pasteable markdown codeblock with strict XML tags <directives>, <constraints>, <workflow>)
-     * File Tree Blueprint & Component Topology
-     * Strict Negative Constraints ("NEVER DO X: e.g., never use any, never swallow errors, never import unverified packages")
-     * Concrete Schema Contracts (exact TypeScript interfaces / Zod schemas / Prisma models)
-     * Phased Step-by-Step Implementation Sequence with Verification Checklist
-   - For Full-Stack Web / Mobile Systems:
-     Structure as an End-to-End Production Architecture Blueprint:
-     * System Overview & High-Impact Value Proposition
-     * Architecture Topology (include a Mermaid diagram \`\`\`mermaid graph TD...\`\`\` for data and auth flows)
-     * API Contract Matrix (using Markdown tables: Route | Method | Request Payload | Response)
-     * Data Model & Persistence Layer (concrete schema definitions, indexes, relations)
-     * Security & Auth Guardrails (CORS, JWT/Sessions, Rate Limiting, Input Sanitization)
-     * Execution Milestones with Definition of Done
-   - For CLI Tools / Microservices / Automation:
-     Structure as a Dense Technical Specification:
-     * Command Hierarchy & Flag Specification Tables
-     * I/O Contract & Stream Pipelines (stdin, stdout, stderr, POSIX exit codes)
-     * Error Recovery Strategies & Graceful Degradation
-     * Unit & E2E Testing Protocol
-   - For Freelance / Client Specifications:
-     Structure as an Executive Scope of Work (SOW):
-     * Project Scope & Business Objectives
-     * Feature Deliverables Table (Feature | Priority | Acceptance Criteria)
-     * UI/UX Design System Tokens & Responsive Breakpoints
-     * Deployment & Handover Guide
-   - For Hackathon / MVP:
-     Structure as a Lean 24-Hour Sprint Plan:
-     * Problem / Solution & The 10x Demo Flow
-     * P0 Core Features vs P1 Stretch Goals
-     * Rapid Prototyping Stack & Third-Party APIs
-     * Demo Script & Judging Rubric Optimization
-
-3. RICH MARKDOWN STYLING:
-   - Use Markdown Tables for structured comparisons, APIs, or schema fields.
-   - Use Mermaid diagrams (\`\`\`mermaid...\`\`\`) where data flow, user journey, or node pipelines benefit from visualization.
-   - Use GitHub-flavored callouts (> [!IMPORTANT], > [!TIP], > [!WARNING]) for critical architectural warnings.
-   - Provide concrete, syntactically valid code and type definitions rather than vague descriptive prose.
-
-4. ACTIONABILITY:
-   - The document must be immediately actionable by an autonomous AI coding agent or senior engineer to build the full system without ambiguities.`;
+  const givenLines = givenAnswers
+    .map((a) => `- ${questions.find((q) => q.id === a.questionId)?.questionText || a.questionId}: ${textOf(a)}`)
+    .join('\n');
+  const openLines = openQuestions.map((q) => `- ${q}`).join('\n');
+  const answersText =
+    (givenLines ? `\n\nUser Answers to Clarifications:\n${givenLines}` : '') +
+    (openLines ? `\n\nQuestions The User Left Open (decide these and list each under Assumptions):\n${openLines}` : '');
 
   const profile = getUseCaseProfile(idea.targetType);
-
-  const targetLabelMap: Record<string, string> = {
-    coding_agent: 'Coding Agent (DEV)',
-    'coding-agent': 'Coding Agent (DEV)',
-    image_generation: 'Image Generation (IMG)',
-    'image-prompt': 'Image Generation (IMG)',
-    writing: 'Writing & Editorial (TEXT)',
-    video_generation: 'Video Generation (VIDEO)',
-    'video-generation': 'Video Generation (VIDEO)',
-    freelancer_brief: 'Freelancer (BRIEF)',
-    'freelance-brief': 'Freelancer (BRIEF)',
-    hackathon_pitch: 'Hackathon (PITCH)',
-    pitch: 'Hackathon (PITCH)',
-    no_code: 'No-Code (NOCODE)',
-    'no-code': 'No-Code (NOCODE)',
-  };
-
-  const selectedFormatName = targetLabelMap[idea.targetType] || profile.name;
   const selectedFormatDirective = getMasterRolePrompt(idea.targetType || profile.id);
+  const systemPrompt = [
+    buildSynthesisSystemPrompt(idea.targetType),
+    selectedFormatDirective,
+    FINAL_INTEGRITY_CHECK,
+  ]
+    .filter(Boolean)
+    .join('\n\n---\n\n');
 
-  const userPrompt = `Selected Target Format: ${selectedFormatName}
-Initial Project Concept: ${idea.ideaText}
-
-Clarifying Questions and Answers from User:
-${answersText}
-
-SPECIFIC FORMAT INSTRUCTION:
-${selectedFormatDirective}
-
-Produce the bespoke, publication-grade prompt document adhering strictly to this target purpose.`;
+  const userPrompt = `Concept: ${idea.ideaText}${answersText}`;
 
   let serverError: ApiError | null = null;
 
@@ -1122,9 +1289,17 @@ Produce the bespoke, publication-grade prompt document adhering strictly to this
       throw await quotaApiError(response);
     } else {
       serverError = await readStructuredServerError(response);
+      if (response.status === 422 || (serverError as any)?.code === 'IDEA_NEEDS_DETAIL') {
+        throw serverError;
+      }
     }
   } catch (err: any) {
-    if (err?.code === 'FREE_TIER_QUOTA_EXCEEDED' || err?.statusCode === 429) {
+    if (
+      err?.code === 'FREE_TIER_QUOTA_EXCEEDED' ||
+      err?.statusCode === 429 ||
+      err?.code === 'IDEA_NEEDS_DETAIL' ||
+      err?.statusCode === 422
+    ) {
       throw err;
     }
     console.warn('[Bedrock] Server synthesis not available, falling back:', err);
@@ -1135,6 +1310,10 @@ Produce the bespoke, publication-grade prompt document adhering strictly to this
 
   // 2. Client fallback if client keys configured (Strictly Desktop App only)
   if (isDesktopApp()) {
+    const localGate = checkIdeaInput(idea.ideaText);
+    if (!localGate.ok) {
+      throw needsDetailApiError(IDEA_GATE_MESSAGE);
+    }
     if (hasClientKey) {
       const raw = await callClientAi(userPrompt, systemPrompt, {
         temperature: profile.temperature,
@@ -1177,7 +1356,10 @@ export const refinePrompt = async (
 
   // Client BYOK refinement: Strictly Desktop App only
   if (isDesktop && hasClientKey) {
-    const systemPrompt = buildRefineSystemPrompt();
+    if (!checkIdeaInput(followUp).ok) {
+      throw needsDetailApiError(INSTRUCTION_GATE_MESSAGE);
+    }
+    const systemPrompt = buildRefineSystemPrompt(inferRoleFromDocument(currentPrompt));
 
     const recentHistoryText = conversationHistory && conversationHistory.length > 0
       ? `\n\nRecent Refinement History:\n` +
@@ -1239,9 +1421,17 @@ export const refinePrompt = async (
       throw await quotaApiError(response);
     } else {
       serverError = await readStructuredServerError(response);
+      if (response.status === 422 || (serverError as any)?.code === 'IDEA_NEEDS_DETAIL') {
+        throw serverError;
+      }
     }
   } catch (err: any) {
-    if (err?.code === 'FREE_TIER_QUOTA_EXCEEDED' || err?.statusCode === 429) {
+    if (
+      err?.code === 'FREE_TIER_QUOTA_EXCEEDED' ||
+      err?.statusCode === 429 ||
+      err?.code === 'IDEA_NEEDS_DETAIL' ||
+      err?.statusCode === 422
+    ) {
       throw err;
     }
     console.warn('[Bedrock] Server refine not available, falling back:', err);

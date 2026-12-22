@@ -192,14 +192,14 @@ export default function Pricing() {
           setCheckoutTier(null);
           setIsProcessing(false);
         },
-        onSuccess: (_verifyResult) => {
+        onSuccess: (verifyResult) => {
           paymentDoneRef.current = true;
           // Take the plan from the server (it is the source of truth), then keep the local copy in step
           syncRemoteUserProfile().catch(() => {});
           updateProfile({
             name: billingName,
             email: billingEmail,
-            plan: targetPlanName,
+            plan: verifyResult?.plan || targetPlanName,
             location: billingAddress,
           });
 

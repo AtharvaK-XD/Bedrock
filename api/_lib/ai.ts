@@ -71,8 +71,13 @@ export interface TokenUsage {
 /** What one provider call returns: the text, whether it stopped at the output limit, and the real token counts when sent. */
 interface ProviderResult {
   text: string;
+  /** The end may be missing: the output limit was reached, or the provider stopped the answer itself (see stopReason) */
   truncated: boolean;
+  /** 'filtered': the provider stopped the answer (content filter, recitation...), not the output limit */
+  stopReason?: 'filtered';
   usage?: TokenUsage;
+  /** The model that really answered, when a provider may fall back to another one by itself (Gemini) */
+  servedModel?: string;
 }
 
 const asCount = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
@@ -95,6 +100,132 @@ function geminiUsage(raw: any): TokenUsage | undefined {
   const outputTokens = asCount(u.candidatesTokenCount) + asCount(u.thoughtsTokenCount);
   const totalTokens = asCount(u.totalTokenCount) || inputTokens + outputTokens;
   return totalTokens > 0 ? { inputTokens, outputTokens, totalTokens } : undefined;
+}
+
+/** One message of a provider's answer (a stream event, or the whole JSON body), in one shape for every provider. */
+interface ProviderEvent {
+  chunk: string;
+  /** Why the answer ended; null while it is still running */
+  finish: 'stop' | 'length' | 'filtered' | null;
+  usage?: TokenUsage;
+  /** The provider reported a failure inside a 200 answer */
+  error?: Error;
+}
+
+/** A failure sent inside a 200 answer. A numeric code is an HTTP status (OpenRouter, Gemini) and is treated as one. */
+function inBandError(raw: unknown): Error {
+  const e = (raw && typeof raw === 'object' ? raw : { message: raw }) as { code?: unknown; message?: unknown };
+  const message = `Provider error inside the answer: ${clip(String(e.message ?? 'no details'))}`;
+  const status = Number(e.code);
+  return Number.isInteger(status) && status >= 400 && status <= 599 ? new ProviderHttpError(message, status) : new Error(message);
+}
+
+/** OpenAI format (Groq, OpenRouter): `delta` in a stream, `message` in a JSON body. */
+function readChatEvent(json: any): ProviderEvent {
+  const choice = json?.choices?.[0];
+  const reason = choice?.finish_reason;
+  const failure = json?.error ?? choice?.error ?? (reason === 'error' ? 'finish_reason "error"' : null);
+  return {
+    chunk: choice?.delta?.content || choice?.message?.content || '',
+    finish: !reason ? null : reason === 'length' ? 'length' : reason === 'content_filter' ? 'filtered' : 'stop',
+    usage: openAiUsage(json),
+    ...(failure ? { error: inBandError(failure) } : {}),
+  };
+}
+
+/** Gemini: any end other than STOP or MAX_TOKENS (SAFETY, RECITATION, ...) means the model was stopped early. */
+function readGeminiEvent(json: any): ProviderEvent {
+  const candidate = json?.candidates?.[0];
+  const reason = candidate?.finishReason;
+  return {
+    chunk: candidate?.content?.parts?.[0]?.text || '',
+    finish: !reason ? null : reason === 'STOP' ? 'stop' : reason === 'MAX_TOKENS' ? 'length' : 'filtered',
+    usage: geminiUsage(json),
+    ...(json?.error ? { error: inBandError(json.error) } : {}),
+  };
+}
+
+const cutOffFields = (finish: ProviderEvent['finish']): Pick<ProviderResult, 'truncated' | 'stopReason'> => ({
+  truncated: finish === 'length' || finish === 'filtered',
+  ...(finish === 'filtered' ? { stopReason: 'filtered' as const } : {}),
+});
+
+/** A non-streamed answer. */
+function readProviderAnswer(name: string, event: ProviderEvent): ProviderResult {
+  if (event.error) {
+    event.error.message = `${name}: ${event.error.message}`;
+    throw event.error;
+  }
+  return { text: event.chunk, ...cutOffFields(event.finish), usage: event.usage };
+}
+
+/**
+ * Reads a provider's SSE stream to its real end. A stream counts as finished only when the provider said so (a finish
+ * reason, or [DONE]): a connection that just closes used to be reported as a complete answer, and so was a failure
+ * the provider sent inside the stream. Both throw now, so the caller fails over or reports an interrupted answer.
+ */
+async function readProviderStream(
+  name: string,
+  body: ReadableStream<Uint8Array>,
+  readEvent: (json: any) => ProviderEvent,
+  onChunk: (chunk: string) => void
+): Promise<ProviderResult> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let buffer = '';
+  let finish: ProviderEvent['finish'] = null;
+  let sawDone = false;
+  let usage: TokenUsage | undefined;
+
+  const readLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return;
+    const data = trimmed.slice(5).trim();
+    if (data === '[DONE]') {
+      sawDone = true;
+      return;
+    }
+    let json: any;
+    try {
+      json = JSON.parse(data);
+    } catch {
+      return; // ignore a malformed SSE line
+    }
+    const event = readEvent(json);
+    usage = event.usage ?? usage;
+    if (event.chunk) {
+      text += event.chunk;
+      try {
+        onChunk(event.chunk);
+      } catch {
+        // writing to the client failed: that is not the provider's fault
+      }
+    }
+    if (event.error) {
+      event.error.message = `${name}: ${event.error.message}`;
+      throw event.error;
+    }
+    finish = event.finish ?? finish;
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = done ? '' : lines.pop() || '';
+      lines.forEach(readLine); // at the end this includes a last line sent without a newline
+      if (done) break;
+    }
+  } catch (err) {
+    // Close the connection: nothing reads the rest of this stream
+    void Promise.resolve(reader.cancel?.()).catch(() => {});
+    throw err;
+  }
+
+  if (!finish && !sawDone) throw new Error(`${name} stream ended before the answer was finished`);
+  return { text, ...cutOffFields(finish), usage };
 }
 
 /** Adds up the usage of several calls (e.g. a synthesis and its repair); undefined only when none reported any. */
@@ -243,8 +374,10 @@ function aiError(code: AiErrorCode): AiCompletionError {
 }
 
 /** For callers that must not return a cut-off answer (e.g. refine would replace the user's prompt with half of one). */
-export function truncatedOutputError(): AiCompletionError {
-  return aiError('AI_OUTPUT_TRUNCATED');
+export function truncatedOutputError(stopReason?: 'filtered'): AiCompletionError {
+  return stopReason === 'filtered'
+    ? new AiCompletionError('AI_OUTPUT_TRUNCATED', 'The AI model stopped before the result was finished. Try rewording the request.')
+    : aiError('AI_OUTPUT_TRUNCATED');
 }
 
 /** Output budget for refine: it rewrites the whole prompt, so it grows with the prompt (about 3 characters per token). */
@@ -417,6 +550,8 @@ async function callGroq(
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     const unlink = linkSignal(controller, signal);
+    // Once any text was passed on, another key must not start the answer again behind it
+    let tokensPassedOn = false;
 
     try {
       const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -451,51 +586,16 @@ async function callGroq(
       }
 
       if (isStreaming && res.body) {
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let accumulated = '';
-        let buffer = '';
-        let truncated = false;
-        let usage: TokenUsage | undefined;
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed || !trimmed.startsWith('data: ')) continue;
-            const dataStr = trimmed.slice(6);
-            if (dataStr === '[DONE]') continue;
-            try {
-              const json = JSON.parse(dataStr);
-              const chunk = json.choices?.[0]?.delta?.content || '';
-              if (json.choices?.[0]?.finish_reason === 'length') truncated = true;
-              usage = openAiUsage(json) ?? usage;
-              if (chunk) {
-                accumulated += chunk;
-                onToken(chunk);
-              }
-            } catch {
-              // ignore malformed SSE line
-            }
-          }
-        }
-        return { text: accumulated, truncated, usage };
+        return await readProviderStream('Groq', res.body, readChatEvent, (chunk) => {
+          tokensPassedOn = true;
+          onToken(chunk);
+        });
       }
 
-      const data = await res.json();
-      return {
-        text: data.choices?.[0]?.message?.content || '',
-        truncated: data.choices?.[0]?.finish_reason === 'length',
-        usage: openAiUsage(data),
-      };
+      return readProviderAnswer('Groq', readChatEvent(await res.json()));
     } catch (e: any) {
       lastError = e;
-      if (i < keysToTry.length - 1 && (e instanceof ProviderHttpError && (e.status === 429 || KEY_LEVEL_STATUSES.has(e.status)))) {
+      if (!tokensPassedOn && i < keysToTry.length - 1 && (e instanceof ProviderHttpError && (e.status === 429 || KEY_LEVEL_STATUSES.has(e.status)))) {
         continue;
       }
       throw e;
@@ -546,6 +646,7 @@ async function callGemini(
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), attemptMs);
       const unlink = linkSignal(controller, signal);
+      let tokensPassedOn = false;
 
       try {
         // The key travels in a header (documented by Google), not in the URL where proxies and logs keep it
@@ -582,50 +683,20 @@ async function callGemini(
         }
 
         if (isStreaming && res.body) {
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          let accumulated = '';
-          let buffer = '';
-          let truncated = false;
-          let usage: TokenUsage | undefined;
-
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
-
-            for (const line of lines) {
-              const trimmed = line.trim();
-              if (!trimmed || !trimmed.startsWith('data: ')) continue;
-              const dataStr = trimmed.slice(6);
-              if (dataStr === '[DONE]') continue;
-              try {
-                const json = JSON.parse(dataStr);
-                const chunk = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                if (json.candidates?.[0]?.finishReason === 'MAX_TOKENS') truncated = true;
-                usage = geminiUsage(json) ?? usage;
-                if (chunk) {
-                  accumulated += chunk;
-                  onToken(chunk);
-                }
-              } catch {
-                // ignore malformed line
-              }
-            }
-          }
-          if (accumulated) return { text: accumulated, truncated, usage };
+          const streamed = await readProviderStream('Gemini', res.body, readGeminiEvent, (chunk) => {
+            tokensPassedOn = true;
+            onToken(chunk);
+          });
+          if (!streamed.text) throw new Error('Gemini sent an empty stream');
+          return { ...streamed, servedModel: m };
         }
 
-        const data = await res.json();
-        return {
-          text: data.candidates?.[0]?.content?.parts?.[0]?.text || '',
-          truncated: data.candidates?.[0]?.finishReason === 'MAX_TOKENS',
-          usage: geminiUsage(data),
-        };
+        return { ...readProviderAnswer('Gemini', readGeminiEvent(await res.json())), servedModel: m };
       } catch (e: any) {
         lastError = e;
+        // Another model or key would start the answer again behind the text already passed on (the client then saw
+        // half of one answer followed by a whole second one, reported as a success)
+        if (tokensPassedOn) throw Object.assign(e, { servedModel: m });
       } finally {
         clearTimeout(timeoutId);
         unlink();
@@ -676,6 +747,8 @@ async function callOpenRouter(
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     const unlink = linkSignal(controller, signal);
+    // Once any text was passed on, another key must not start the answer again behind it
+    let tokensPassedOn = false;
 
     try {
       const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
@@ -710,51 +783,16 @@ async function callOpenRouter(
       }
 
       if (isStreaming && res.body) {
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let accumulated = '';
-        let buffer = '';
-        let truncated = false;
-        let usage: TokenUsage | undefined;
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed || !trimmed.startsWith('data: ')) continue;
-            const dataStr = trimmed.slice(6);
-            if (dataStr === '[DONE]') continue;
-            try {
-              const json = JSON.parse(dataStr);
-              const chunk = json.choices?.[0]?.delta?.content || '';
-              if (json.choices?.[0]?.finish_reason === 'length') truncated = true;
-              usage = openAiUsage(json) ?? usage;
-              if (chunk) {
-                accumulated += chunk;
-                onToken(chunk);
-              }
-            } catch {
-              // ignore
-            }
-          }
-        }
-        return { text: accumulated, truncated, usage };
+        return await readProviderStream('OpenRouter', res.body, readChatEvent, (chunk) => {
+          tokensPassedOn = true;
+          onToken(chunk);
+        });
       }
 
-      const data = await res.json();
-      return {
-        text: data.choices?.[0]?.message?.content || '',
-        truncated: data.choices?.[0]?.finish_reason === 'length',
-        usage: openAiUsage(data),
-      };
+      return readProviderAnswer('OpenRouter', readChatEvent(await res.json()));
     } catch (e: any) {
       lastError = e;
-      if (i < keysToTry.length - 1 && (e instanceof ProviderHttpError && (e.status === 429 || KEY_LEVEL_STATUSES.has(e.status)))) {
+      if (!tokensPassedOn && i < keysToTry.length - 1 && (e instanceof ProviderHttpError && (e.status === 429 || KEY_LEVEL_STATUSES.has(e.status)))) {
         continue;
       }
       throw e;
@@ -803,6 +841,12 @@ function isRateLimitError(err: unknown, message: string): boolean {
   return message.includes('429') || lower.includes('rate limit') || lower.includes('quota');
 }
 
+/** The AI_PROVIDERS entry of the model that really answered (Gemini may answer with its fallback model). */
+function targetForModel(model: unknown, chosen: ProviderTarget): ProviderTarget {
+  if (typeof model !== 'string' || model === chosen.model) return chosen;
+  return AI_PROVIDERS.find((p) => p.model === model) ?? { ...chosen, name: model, model };
+}
+
 /**
  * Multi-provider execution with Upstash Redis distributed load balancing, circuit breaking, and automatic fallback
  */
@@ -820,7 +864,7 @@ export async function executeAiCompletion(
     /** Aborts the provider call when the caller's client disconnects (see clientAbortSignal in aiHttp.ts). */
     signal?: AbortSignal;
   }
-): Promise<{ text: string; model: string; truncated?: boolean; usage?: TokenUsage }> {
+): Promise<{ text: string; model: string; truncated?: boolean; stopReason?: 'filtered'; usage?: TokenUsage }> {
   const startTime = new Date();
   const maxTokens = Math.max(100, Math.floor(options?.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS));
   const deadlineAt = options?.deadlineAt ?? Date.now() + AI_DEFAULT_BUDGET_MS;
@@ -938,13 +982,18 @@ export async function executeAiCompletion(
         { deadlineAt, canRetry: () => tokensEmitted === 0 }
       );
       const text = stripReasoningText(result.text || '');
+      const served = targetForModel(result.servedModel, provider);
       if (text && text.trim().length > 0) {
         if (result.truncated) {
-          console.warn(`[AI] ${provider.name} stopped at the output limit (${maxTokens} tokens); the answer is cut off.`);
+          console.warn(
+            result.stopReason === 'filtered'
+              ? `[AI] ${served.name} stopped the answer before its end (content filter or similar).`
+              : `[AI] ${served.name} stopped at the output limit (${maxTokens} tokens); the answer is cut off.`
+          );
         }
         stream.filter?.flush();
-        await recordProviderSuccess(provider.id);
-        const modelName = `${provider.name} (${provider.model})`;
+        await recordProviderSuccess(served.id);
+        const modelName = `${served.name} (${served.model})`;
 
         // Async non-blocking telemetry to Langfuse (sizes and timing only, never user text or output)
         sendTelemetry(recordLangfuseGeneration({
@@ -954,8 +1003,8 @@ export async function executeAiCompletion(
           startTime,
           endTime: new Date(),
           metadata: {
-            providerId: provider.id,
-            providerModel: provider.model,
+            providerId: served.id,
+            providerModel: served.model,
             inputChars: prompt.length + (systemPrompt?.length ?? 0),
             outputChars: text.length,
             truncated: result.truncated,
@@ -970,6 +1019,7 @@ export async function executeAiCompletion(
           model: modelName,
           // Only present when true / known, so normal answers keep exactly the same shape
           ...(result.truncated ? { truncated: true } : {}),
+          ...(result.stopReason ? { stopReason: result.stopReason } : {}),
           ...(result.usage ? { usage: result.usage } : {}),
         };
       }
@@ -977,9 +1027,11 @@ export async function executeAiCompletion(
       // The client left and cancelled the call: that says nothing about the provider, and nothing more should be tried
       if (options?.signal?.aborted) throw aiError('AI_CLIENT_ABORTED');
 
+      // When Gemini broke mid-answer this is the model that was answering, which may be its fallback
+      const failed = targetForModel(err?.servedModel, provider);
       const errMsg = clip(err?.message || String(err));
       const rateLimited = isRateLimitError(err, errMsg);
-      console.warn(`[LoadBalancer] Provider ${provider.name} failed:`, errMsg);
+      console.warn(`[LoadBalancer] Provider ${failed.name} failed:`, errMsg);
       if (err instanceof ProviderHttpError && err.status === 404) {
         // The provider no longer offers this model (this is how the retired Llama models went unnoticed).
         // One JSON line, so a log alert can match "type":"ai_model_missing".
@@ -993,7 +1045,7 @@ export async function executeAiCompletion(
       // alone for as long as the provider asked (15 s to 10 min).
       const keyRefused = err instanceof ProviderHttpError && KEY_LEVEL_STATUSES.has(err.status);
       if (countsAgainstProvider(err)) {
-        await recordProviderFailure(provider.id, errMsg, { rateLimited, cooldownMs: rateLimitCooldownMs(err), siblings: keyRefused });
+        await recordProviderFailure(failed.id, errMsg, { rateLimited, cooldownMs: rateLimitCooldownMs(err), siblings: keyRefused });
       }
       lastError = err;
 
@@ -1003,7 +1055,9 @@ export async function executeAiCompletion(
 
       // If tokens have already been streamed to the client, we cannot fail over transparently
       if (tokensEmitted > 0) {
-        throw aiError('AI_STREAM_INTERRUPTED');
+        const interrupted = aiError('AI_STREAM_INTERRUPTED');
+        interrupted.model = failed.name; // so the failed-call trace names the model
+        throw interrupted;
       }
     }
   }

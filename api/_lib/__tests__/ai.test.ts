@@ -21,12 +21,14 @@ import {
   testOutputBudget,
   sumUsage,
   tokensForTrace,
+  truncatedOutputError,
   isGptOssModel,
   ProviderHttpError,
   providerRetryAfterSeconds,
   rateLimitCooldownMs,
 } from '../ai.js';
-import { recordProviderFailure, AI_PROVIDERS } from '../loadBalancer.js';
+import { recordProviderFailure, recordProviderSuccess, AI_PROVIDERS } from '../loadBalancer.js';
+import { recordLangfuseGeneration } from '../langfuse.js';
 
 /** Runs chunks through the stream filter and returns the joined output. */
 function filterChunks(chunks: string[]): string {
@@ -321,9 +323,10 @@ describe('executeAiCompletion', () => {
                 init.signal.addEventListener('abort', onAbort, { once: true });
                 const t = setTimeout(() => {
                   init.signal.removeEventListener('abort', onAbort);
+                  const last = i === parts.length - 1 ? 'data: [DONE]\n\n' : '';
                   resolve(
                     i < parts.length
-                      ? { done: false, value: enc.encode(`data: {"choices":[{"delta":{"content":"${parts[i++]}"}}]}\n\n`) }
+                      ? { done: false, value: enc.encode(`data: {"choices":[{"delta":{"content":"${parts[i++]}"}}]}\n\n${last}`) }
                       : { done: true, value: undefined }
                   );
                 }, everyMs);
@@ -744,7 +747,7 @@ describe('AI core Phase 2', () => {
         status: 200,
         body: new ReadableStream({
           start(controller) {
-            controller.enqueue(enc.encode('data: ' + JSON.stringify({ candidates: [{ content: { parts: [{ text: 'hi' }] } }] }) + '\n\n'));
+            controller.enqueue(enc.encode('data: ' + JSON.stringify({ candidates: [{ content: { parts: [{ text: 'hi' }] }, finishReason: 'STOP' }] }) + '\n\n'));
             controller.close();
           },
         }),
@@ -851,5 +854,176 @@ describe('AI core Phase 2', () => {
       expect(firstCallAuth).toBe('Bearer first-key-rate-limited');
       expect(secondCallAuth).toBe('Bearer second-key-works');
     });
+  });
+});
+
+// ---------- An answer is a success only when it really is one ----------
+
+describe('honest endings and model names', () => {
+  const fetchMock = vi.fn();
+  const FLASH = AI_PROVIDERS.find((p) => p.id === 'gemini-flash')!;
+  const LITE = AI_PROVIDERS.find((p) => p.id === 'gemini-flash-lite')!;
+  /** A stream of raw text pieces, one per read, that then closes or breaks. */
+  const rawStream = (pieces: Array<string | Uint8Array>, breakAfter = false) => {
+    const enc = new TextEncoder();
+    let next = 0;
+    return {
+      ok: true,
+      status: 200,
+      body: new ReadableStream({
+        pull(controller) {
+          if (next < pieces.length) {
+            const piece = pieces[next++];
+            controller.enqueue(typeof piece === 'string' ? enc.encode(piece) : piece);
+          } else if (breakAfter) controller.error(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+          else controller.close();
+        },
+      }),
+    };
+  };
+  const event = (json: unknown) => 'data: ' + JSON.stringify(json) + '\n\n';
+  const chat = (content: string, finish_reason: string | null = null) => event({ choices: [{ delta: { content }, finish_reason }] });
+  const gem = (text: string, finishReason?: string) => event({ candidates: [{ content: { parts: [{ text }] }, ...(finishReason ? { finishReason } : {}) }] });
+  const refused = (status: number) => ({ ok: false, status, headers: { get: () => null }, text: async () => 'refused' });
+  const useKeys = (keys: { groq?: string; gemini?: string; openrouter?: string }) => {
+    vi.stubEnv('GROQ_API_KEY', keys.groq ?? '');
+    vi.stubEnv('GEMINI_API_KEY', keys.gemini ?? '');
+    vi.stubEnv('OPENROUTER_API_KEY', keys.openrouter ?? '');
+  };
+  const run = async () => {
+    const tokens: string[] = [];
+    const outcome: any = await executeAiCompletion('p', 's', undefined, (t) => tokens.push(t)).catch((e) => e);
+    return { shown: tokens.join(''), outcome };
+  };
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    for (const fn of [recordProviderFailure, recordProviderSuccess, recordLangfuseGeneration]) vi.mocked(fn as any).mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  describe('Gemini', () => {
+    it('never starts a second answer behind text already shown, not even with another key', async () => {
+      useKeys({ gemini: 'honest-gem-a, honest-gem-b' });
+      fetchMock.mockResolvedValueOnce(rawStream([gem('FIRST-HALF ')], true)).mockResolvedValue(rawStream([gem('SECOND-ANSWER', 'STOP')]));
+      const { shown, outcome } = await run();
+      expect(shown).toBe('FIRST-HALF ');
+      expect(outcome).toMatchObject({ code: 'AI_STREAM_INTERRUPTED', model: FLASH.name });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(recordProviderSuccess).not.toHaveBeenCalled();
+    });
+
+    it('still falls back by itself while nothing was shown, and names the model that answered', async () => {
+      useKeys({ gemini: 'honest-gem-c' });
+      for (const stream of [false, true]) {
+        vi.mocked(recordProviderSuccess).mockClear();
+        fetchMock.mockReset().mockResolvedValueOnce(refused(503)).mockResolvedValueOnce(stream ? rawStream([gem('lite answer', 'STOP')]) : geminiBody('lite answer'));
+        const result = await executeAiCompletion('p', 's', undefined, stream ? () => {} : undefined);
+        expect(result).toMatchObject({ text: 'lite answer', model: `${LITE.name} (${LITE.model})` });
+        expect(vi.mocked(recordProviderSuccess).mock.calls).toEqual([[LITE.id]]);
+        expect(vi.mocked(recordLangfuseGeneration).mock.lastCall![0]).toMatchObject({ model: result.model, metadata: { providerId: LITE.id, providerModel: LITE.model } });
+      }
+    });
+
+    it('an interruption while the fallback model answers names that model', async () => {
+      useKeys({ gemini: 'honest-gem-d' });
+      fetchMock.mockResolvedValueOnce(refused(503)).mockResolvedValueOnce(rawStream([gem('half')], true));
+      const { outcome } = await run();
+      expect(outcome).toMatchObject({ code: 'AI_STREAM_INTERRUPTED', model: LITE.name });
+      expect(vi.mocked(recordProviderFailure).mock.calls[0][0]).toBe(LITE.id);
+    });
+
+    it.each(['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT'])('%s is reported as a stopped answer', async (reason) => {
+      useKeys({ gemini: 'honest-gem-e' });
+      fetchMock.mockResolvedValueOnce(rawStream([gem('some text', reason)]));
+      expect((await run()).outcome).toMatchObject({ text: 'some text', truncated: true, stopReason: 'filtered' });
+      fetchMock.mockResolvedValueOnce(geminiBody('some text', reason));
+      expect(await executeAiCompletion('p', 's')).toMatchObject({ truncated: true, stopReason: 'filtered' });
+    });
+
+    it('the "latest" alias is not presented as a fixed version', () => {
+      expect(FLASH.model).toBe('gemini-flash-latest');
+      expect(FLASH.name).not.toMatch(/\d/);
+    });
+  });
+
+  describe.each([
+    ['Groq', { groq: 'honest-groq' }],
+    ['OpenRouter', { openrouter: 'honest-or' }],
+  ] as const)('%s', (_name, keys) => {
+    beforeEach(() => useKeys(keys));
+
+    it('a connection that closes in the middle is an interrupted answer, not a success', async () => {
+      fetchMock.mockResolvedValue(rawStream([chat('only half')]));
+      const { shown, outcome } = await run();
+      expect(shown).toBe('only half');
+      expect(outcome.code).toBe('AI_STREAM_INTERRUPTED');
+      expect(outcome.model).toBeTruthy();
+      expect(recordProviderSuccess).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['an error event', event({ error: { code: 502, message: 'upstream died' } })],
+      ['finish_reason "error"', chat('', 'error')],
+    ])('%s after some text is an interrupted answer, and its text never reaches the client', async (_what, failure) => {
+      fetchMock.mockResolvedValue(rawStream([chat('only half'), failure, 'data: [DONE]\n\n']));
+      const { outcome } = await run();
+      expect(outcome.code).toBe('AI_STREAM_INTERRUPTED');
+      expect(outcome.message).not.toContain('upstream');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('content_filter is reported as a stopped answer (stream and JSON)', async () => {
+      fetchMock.mockResolvedValueOnce(rawStream([chat('some text'), chat('', 'content_filter')]));
+      expect((await run()).outcome).toMatchObject({ text: 'some text', truncated: true, stopReason: 'filtered' });
+      fetchMock.mockResolvedValueOnce(chatBody('some text', 'content_filter'));
+      expect(await executeAiCompletion('p', 's')).toMatchObject({ truncated: true, stopReason: 'filtered' });
+    });
+
+    it('a length limit keeps its old shape, without a stop reason', async () => {
+      fetchMock.mockResolvedValueOnce(rawStream([chat('cut', 'length')]));
+      const { outcome } = await run();
+      expect(outcome).toMatchObject({ truncated: true });
+      expect(outcome).not.toHaveProperty('stopReason');
+    });
+
+    it('reads a last line that has no newline, and characters split between reads', async () => {
+      const bytes = new TextEncoder().encode(chat('start ₹') + chat(' end', 'stop').trimEnd());
+      const insideRupee = bytes.indexOf(0xe2) + 1;
+      fetchMock.mockResolvedValueOnce(rawStream([bytes.slice(0, insideRupee), bytes.slice(insideRupee)]));
+      expect((await run()).outcome).toMatchObject({ text: 'start ₹ end' });
+    });
+
+    it('either end signal is enough: a finish reason without [DONE], or [DONE] without a finish reason', async () => {
+      fetchMock.mockResolvedValueOnce(rawStream([chat('ok', 'stop')]));
+      expect((await run()).outcome.text).toBe('ok');
+      fetchMock.mockResolvedValueOnce(rawStream([chat('ok'), 'data: [DONE]\n\n']));
+      expect((await run()).outcome.text).toBe('ok');
+    });
+  });
+
+  it('an error event before any text fails over; another key never continues a started answer', async () => {
+    useKeys({ groq: 'honest-groq-1, honest-groq-2' });
+    fetchMock.mockResolvedValueOnce(rawStream([event({ error: { message: 'overloaded' } })])).mockResolvedValueOnce(rawStream([chat('next model', 'stop')]));
+    expect((await run()).outcome.text).toBe('next model');
+
+    fetchMock.mockReset().mockResolvedValue(rawStream([chat('half '), event({ error: { code: 429, message: 'limit' } })]));
+    const { shown, outcome } = await run();
+    expect(shown).toBe('half ');
+    expect(outcome.code).toBe('AI_STREAM_INTERRUPTED');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('refine gets a message that fits the reason', () => {
+    expect(truncatedOutputError('filtered')).toMatchObject({ code: 'AI_OUTPUT_TRUNCATED' });
+    expect(truncatedOutputError('filtered').message).not.toBe(truncatedOutputError().message);
   });
 });

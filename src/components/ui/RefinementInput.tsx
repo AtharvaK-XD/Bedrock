@@ -107,10 +107,10 @@ export function RefinementInput({ onSubmit, className }: RefinementInputProps) {
     const currentModelEntry = AI_AGENTS.flatMap((a) => a.models).find(
       (m) => m.name === model || m.id === model
     );
-    if (currentModelEntry && !isModelAllowedForTier(currentModelEntry.id, profile.plan)) {
+    if (currentModelEntry && !isModelAllowedForTier(currentModelEntry.id, profile.plan, currentModelEntry.tier)) {
       const fallback =
         AI_AGENTS.flatMap((a) => a.models).find((m) =>
-          isModelAllowedForTier(m.id, profile.plan)
+          isModelAllowedForTier(m.id, profile.plan, m.tier)
         ) || AI_AGENTS[0].models[0];
       setModel(fallback.name);
     }
@@ -318,7 +318,7 @@ export function RefinementInput({ onSubmit, className }: RefinementInputProps) {
                           {agent.models.map((m) => {
                             const isDesktop = isDesktopApp();
                             const reqTier = m.tier || getModelRequiredTier(m.id);
-                            const isAllowed = isDesktop || isModelAllowedForTier(m.id, profile?.plan);
+                            const isAllowed = isDesktop || isModelAllowedForTier(m.id, profile?.plan, m.tier);
                             const isSelected = model === m.name;
 
                             return (
@@ -332,7 +332,7 @@ export function RefinementInput({ onSubmit, className }: RefinementInputProps) {
                                       isOpen: true,
                                       featureName: m.name,
                                       requiredTier: reqTier === 'ultimate' ? 'ultimate' : 'pro',
-                                      reason: `${m.name} is reserved for ${reqTier.toUpperCase()} Plan members ($${reqTier === 'ultimate' ? '50' : '20'} / month). Upgrade your plan to get full access.`,
+                                      reason: `${m.name} is reserved for ${reqTier.toUpperCase()} Plan members ($${reqTier === 'ultimate' ? '50' : '20'} / 30 days). Upgrade your plan to get full access.`,
                                     });
                                     setIsModelDropdownOpen(false);
                                     return;
@@ -453,7 +453,10 @@ export function RefinementInput({ onSubmit, className }: RefinementInputProps) {
       {!isDesktopApp() && (
         <UpgradeModal
           isOpen={upgradeModal.isOpen}
-          onClose={() => setUpgradeModal({ isOpen: false })}
+          onClose={() => {
+            setUpgradeModal({ isOpen: false });
+            setModel('Auto-select Best Model');
+          }}
           featureName={upgradeModal.featureName}
           requiredTier={upgradeModal.requiredTier}
           reason={upgradeModal.reason}
