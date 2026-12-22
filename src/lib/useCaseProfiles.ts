@@ -1,10 +1,10 @@
 /**
- * Bedrock Use Case Profiles Architecture
- * Config objects per use case holding prompt templates, output schema requirements,
- * temperature tuning, forbidden terms matrices, and few-shot calibration examples.
+ * Bedrock Use Case Profiles Architecture (Client & Desktop Runtime)
+ * Config objects per use case holding question prompts, output schema requirements,
+ * temperature tuning, forbidden terms matrices, fallback rules, and few-shot examples.
  */
 
-import { buildQuestionsSystemPrompt } from './aiPrompts';
+import { buildQuestionPrompt, QUESTION_OUTPUT_FORMAT } from './questionPrompts';
 import {
   CODING_AGENT_MASTER_PROMPT,
   IMAGE_GENERATION_MASTER_PROMPT,
@@ -14,6 +14,8 @@ import {
   NO_CODE_MASTER_PROMPT,
   WRITING_MASTER_PROMPT,
 } from './masterRolePrompts';
+
+export { QUESTION_OUTPUT_FORMAT };
 
 export type UseCaseProfileId =
   | 'coding_agent'
@@ -30,6 +32,8 @@ export interface Question {
   questionType: 'single_select' | 'multi_select' | 'free_text';
   options?: string[];
 }
+
+export type QuestionOutput = Question;
 
 export interface ProfileFewShotExample {
   title: string;
@@ -54,6 +58,162 @@ export interface UseCaseProfile {
   synthesisPrompt?: string;
   fallbackQuestions: Question[];
   fewShotExamples: ProfileFewShotExample[];
+}
+
+const QUESTION_TYPES = ['single_select', 'multi_select', 'free_text'] as const;
+type QuestionKind = (typeof QUESTION_TYPES)[number];
+
+const QUESTION_TYPE_ALIASES: Record<string, QuestionKind> = {
+  select: 'single_select', single: 'single_select', radio: 'single_select', choice: 'single_select',
+  single_choice: 'single_select', multiple_choice: 'single_select', dropdown: 'single_select',
+  multi: 'multi_select', multiselect: 'multi_select', multiple: 'multi_select', multiple_select: 'multi_select',
+  checkbox: 'multi_select', checkboxes: 'multi_select', multi_choice: 'multi_select',
+  text: 'free_text', freetext: 'free_text', open: 'free_text', open_ended: 'free_text', textarea: 'free_text', string: 'free_text',
+};
+
+const MAX_QUESTIONS = 6;
+// Enough for a real question, too little to carry a full answer: the question step must not work as a free chatbot.
+const MAX_OPTIONS = 5;
+const MAX_QUESTION_CHARS = 250;
+const MAX_OPTION_CHARS = 100;
+
+function questionKind(value: unknown): QuestionKind | null {
+  if (typeof value !== 'string') return null;
+  const key = value.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if ((QUESTION_TYPES as readonly string[]).includes(key)) return key as QuestionKind;
+  return QUESTION_TYPE_ALIASES[key] ?? null;
+}
+
+/**
+ * Turns the model's parsed JSON into the questions the wizard renders (id, questionText, questionType, options).
+ * Enforces smaller limits (250 chars per question, 5 options of 100 chars).
+ */
+export function normalizeQuestions(raw: unknown): QuestionOutput[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray((raw as { questions?: unknown } | null)?.questions)
+      ? (raw as { questions: unknown[] }).questions
+      : [];
+
+  const questions: QuestionOutput[] = [];
+  const usedIds = new Set<string>();
+
+  list.forEach((item, index) => {
+    if (questions.length >= MAX_QUESTIONS || !item || typeof item !== 'object' || Array.isArray(item)) return;
+    const q = item as Record<string, unknown>;
+
+    const textSource = [q.questionText, q.question, q.text, q.title, q.prompt, q.label].find(
+      (v) => typeof v === 'string' && v.trim().length > 0
+    ) as string | undefined;
+    const questionText = textSource?.trim().slice(0, MAX_QUESTION_CHARS);
+    if (!questionText) return;
+
+    const options = (Array.isArray(q.options) ? q.options : [])
+      .map((opt) => {
+        if (typeof opt === 'string' || typeof opt === 'number') return String(opt);
+        if (opt && typeof opt === 'object') {
+          const o = opt as Record<string, unknown>;
+          const label = [o.label, o.text, o.value, o.name].find((v) => typeof v === 'string' && v.trim());
+          return typeof label === 'string' ? label : '';
+        }
+        return '';
+      })
+      .map((opt) => opt.trim().slice(0, MAX_OPTION_CHARS))
+      .filter((opt, i, all) => opt.length > 0 && all.indexOf(opt) === i)
+      .slice(0, MAX_OPTIONS);
+
+    let kind = questionKind(q.questionType) ?? questionKind(q.type);
+    if (!kind) kind = options.length > 0 ? 'single_select' : 'free_text';
+    if (kind !== 'free_text' && options.length === 0) kind = 'free_text';
+
+    let id = typeof q.id === 'string' || typeof q.id === 'number' ? String(q.id).trim().slice(0, 100) : '';
+    if (!id || usedIds.has(id)) id = `q${index + 1}`;
+    while (usedIds.has(id)) id = `${id}_`;
+    usedIds.add(id);
+
+    questions.push(kind === 'free_text' ? { id, questionText, questionType: kind } : { id, questionText, questionType: kind, options });
+  });
+
+  return questions;
+}
+
+/** What the model decided about the user's text, already checked (see parseQuestionReply). */
+export interface QuestionReply {
+  intent: 'request' | 'not_a_request';
+  clarity: 'vague' | 'partial' | 'clear';
+  questions: QuestionOutput[];
+}
+
+/** Longest answer that is searched for JSON. Real answers are a few thousand characters. */
+const MAX_REPLY_CHARS = 20_000;
+/** Each unclosed bracket costs a read to the end, so an answer full of them is given up early. */
+const MAX_UNCLOSED = 50;
+
+/** End of the object or list that starts at `start` (brackets inside strings do not count), or -1 when it never ends. */
+function jsonEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{' || c === '[') depth++;
+    else if ((c === '}' || c === ']') && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const isReply = (v: unknown): v is Record<string, unknown> => isObject(v) && ('intent' in v || 'questions' in v);
+
+/**
+ * The first usable answer in the model's text: the reply object, also inside a list or between notes, or a plain list
+ * of questions (the older format).
+ */
+function readReply(answer: string): Record<string, unknown> {
+  const text = answer.slice(0, MAX_REPLY_CHARS);
+  let unclosed = 0;
+  for (let i = 0; i < text.length && unclosed < MAX_UNCLOSED; i++) {
+    if (text[i] !== '{' && text[i] !== '[') continue;
+    const end = jsonEnd(text, i);
+    if (end < 0) {
+      unclosed++;
+      continue;
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(text.slice(i, end));
+    } catch {
+      continue;
+    }
+    if (isReply(value)) return value;
+    if (Array.isArray(value)) {
+      const reply = value.find(isReply);
+      if (reply) return reply;
+      if (value.some(isObject)) return { questions: value };
+    }
+    i = end - 1;
+  }
+  throw Object.assign(new Error('The answer holds no usable JSON'), { code: 'QUESTIONS_UNREADABLE' });
+}
+
+const lower = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+
+/**
+ * Reads the model's answer without trusting it: only the known values count, in any capitals,
+ * and "not a request" also with spaces or hyphens. Anything else is a vague request.
+ * Throws when there is no usable JSON.
+ */
+export function parseQuestionReply(text: string): QuestionReply {
+  const reply = readReply(text);
+  const clarity = lower(reply.clarity);
+  return {
+    intent: /^not[\s_-]*a[\s_-]*request$/.test(lower(reply.intent)) ? 'not_a_request' : 'request',
+    clarity: Array.isArray(reply.questions) && (clarity === 'partial' || clarity === 'clear') ? clarity : 'vague',
+    questions: normalizeQuestions(reply),
+  };
 }
 
 export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
@@ -99,25 +259,52 @@ export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
       'gpt-4o-mini',
     ],
     unreliableModels: ['hf/zephyr-7b-beta', 'hf/Meta-Llama-3-8B-Instruct'],
-    questionPrompt: buildQuestionsSystemPrompt('coding_agent'),
+    questionPrompt: buildQuestionPrompt({
+      role: 'a senior software architect who scopes projects for AI coding agents',
+      goal: 'the rulebook an AI coding agent will follow to build this software',
+      focus: [
+        'Who uses it, and the one task it must do well in the first version.',
+        'Where it runs (website, phone app, desktop, command line, bot), if the idea leaves that open.',
+        'Data and accounts: ask only if the idea stores data or has users (what is stored, who may see it, sign-in).',
+        'Technology: ask only if the user sounds technical or named part of a stack. Then offer current, real choices that fit what they named.',
+        'Payments, other services, scale or a hard limit (budget, deadline, offline use), only if the idea points to them.',
+      ],
+    }),
     fallbackQuestions: [
       {
-        id: 'arch_target',
-        questionText: 'What is your primary architectural deployment target and runtime environment?',
+        id: 'tech_stack',
+        questionText: 'What exact runtime & framework constraints must the coding agent follow?',
         questionType: 'single_select',
-        options: ['Next.js 15 App Router & Server Actions', 'Vite React 19 SPA + Cloudflare Workers', 'Node.js Express / Fastify Microservice', 'Desktop App (Tauri / Electron)'],
+        options: [
+          'React 19 / TypeScript 5.5+ / Vite (Strict Mode)',
+          'Next.js 16 App Router + Server Actions + Drizzle ORM',
+          'Node.js / Express / TypeScript REST Backend',
+          'Python / FastAPI / Pydantic AI Agents',
+          'Mobile (React Native Expo + TypeScript)',
+        ],
       },
       {
-        id: 'data_layer',
-        questionText: 'Which persistence layer and database paradigm do you prefer?',
+        id: 'schema_contracts',
+        questionText: 'What database, ORM, or API validation schema should the agent implement?',
         questionType: 'single_select',
-        options: ['PostgreSQL with Prisma / Drizzle ORM', 'Supabase with Row-Level Security', 'Redis + In-Memory State Store', 'Serverless Lakebase Postgres (Neon)'],
+        options: [
+          'PostgreSQL + Prisma ORM + Zod runtime schemas',
+          'PostgreSQL + Drizzle ORM + Zod runtime schemas',
+          'Supabase JS Client + Database Types + RLS',
+          'In-memory SQLite + Zod Schema validation',
+        ],
       },
       {
-        id: 'state_handling',
-        questionText: 'How should edge cases and optimistic state mutations be handled?',
-        questionType: 'single_select',
-        options: ['Optimistic UI with automatic rollback on failure', 'Strict pessimistic transactional blocking', 'Event-driven CQRS with event log'],
+        id: 'negative_rules',
+        questionText: 'What strict negative constraints must the AI agent NEVER break?',
+        questionType: 'multi_select',
+        options: [
+          'NEVER use "any" types or loose assertions',
+          'NEVER leave "// TODO" placeholder comments',
+          'NEVER swallow errors without structured logging',
+          'NEVER mutate state or props directly',
+          'NEVER execute synchronous blocking operations',
+        ],
       },
     ],
     fewShotExamples: [
@@ -190,25 +377,39 @@ export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
       'claude-3-5-sonnet',
     ],
     unreliableModels: ['hf/zephyr-7b-beta'],
-    questionPrompt: buildQuestionsSystemPrompt('image_generation'),
+    questionPrompt: buildQuestionPrompt({
+      role: 'an art director for AI image generation',
+      goal: 'the image prompts',
+      focus: [
+        'What the image is for (logo, poster, product photo, wallpaper) and where it will be used, if not said.',
+        'Style or medium: photo, illustration, 3D, painting, flat design. Offer styles that suit this subject.',
+        'Mood, light and colors, or brand colors for a logo or a product.',
+        'Any exact words in the image, and its shape (square, wide, tall), only if it matters for the use.',
+        'Never ask about code, software, databases or technology.',
+      ],
+    }),
     fallbackQuestions: [
       {
-        id: 'art_style',
-        questionText: 'What primary visual aesthetic and artistic medium do you want?',
+        id: 'visual_style',
+        questionText: 'What artistic medium, photographic aesthetic, or visual style do you want?',
         questionType: 'single_select',
-        options: ['Cinematic Photorealism (35mm / 70mm Film)', 'Stylized 3D Octane Render', 'Dark Fantasy Digital Painting', 'Minimalist Flat Vector Illustration'],
+        options: [
+          'Ultra-Realistic 35mm Photography (85mm f/1.4 lens, film grain, 8K)',
+          'Cinematic Concept Art & Sci-Fi / Dark Fantasy',
+          'Stylized 3D Animation / Pixar & Unreal Engine 5 Render',
+          'Anime & Manga / Studio Ghibli Aesthetic',
+        ],
       },
       {
-        id: 'lighting_env',
-        questionText: 'What lighting setup and atmospheric conditions should dominate?',
+        id: 'lighting_atmosphere',
+        questionText: 'What lighting setup, atmosphere, and environmental mood do you envision?',
         questionType: 'single_select',
-        options: ['Moody neon reflections & wet chiaroscuro', 'Warm golden hour natural daylight', 'Volumetric studio strobe softbox', 'Bioluminescent glow in ink-black shadows'],
-      },
-      {
-        id: 'aspect_ratio',
-        questionText: 'What target aspect ratio should the primary prompt specify?',
-        questionType: 'single_select',
-        options: ['16:9 (Cinematic Widescreen)', '9:16 (Vertical Mobile Story)', '1:1 (Square Album / Post)', '4:5 (Portrait Editorial)'],
+        options: [
+          'Golden Hour Sunlight with Warm Volumetric Dust Rays',
+          'Moody Neon Noir Lighting with Wet Ground Reflections',
+          'Dramatic Studio Chiaroscuro & Strong Rim Light',
+          'Soft Ethereal Diffused Light with Morning Mist',
+        ],
       },
     ],
     fewShotExamples: [
@@ -262,19 +463,37 @@ export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
       'openai/gpt-oss-120b',
     ],
     unreliableModels: ['hf/zephyr-7b-beta'],
-    questionPrompt: buildQuestionsSystemPrompt('writing'),
+    questionPrompt: buildQuestionPrompt({
+      role: 'an experienced editor',
+      goal: 'the blueprint for this text',
+      focus: [
+        'Who reads it, and what they should think or do afterwards.',
+        'The kind of text and its length, if not said.',
+        'The main point or story, in the user\'s own words (free text works well).',
+        'Voice: offer clearly different tones that suit this text.',
+        'Facts, examples or sources the user already has, only if the text makes claims.',
+      ],
+    }),
     fallbackQuestions: [
       {
-        id: 'target_audience',
-        questionText: 'Who is the primary intended readership for this technical document?',
+        id: 'audience_depth',
+        questionText: 'Who is the primary audience and what is their existing technical/domain familiarity?',
         questionType: 'single_select',
-        options: ['Staff / Principal Software Engineers', 'CTO & Engineering Leadership', 'Open-Source Developer Community', 'Product Managers & Founders'],
+        options: [
+          'Senior Engineers & Technical Founders (deep nuance, zero hand-holding)',
+          'Product & Business Decision-Makers (strategic leverage, ROI)',
+          'Curious General Readers (accessible storytelling, vivid analogies)',
+        ],
       },
       {
-        id: 'narrative_tone',
-        questionText: 'What tone and depth should the writing strike?',
+        id: 'editorial_voice',
+        questionText: 'What editorial voice and prose style should this piece inhabit?',
         questionType: 'single_select',
-        options: ['Rigorous architectural teardown with benchmarks', 'Crisp product launch announcement', 'Opinionated engineering manifesto', 'Blameless incident post-mortem'],
+        options: [
+          'Sharp, contrarian, and crisp (Paul Graham / Naval Ravikant style)',
+          'Immersive, narrative-driven, and journalistic (Wired / New Yorker feature)',
+          'Rigorous, empirical, and analytical (Academic whitepaper / deep dive)',
+        ],
       },
     ],
     fewShotExamples: [
@@ -320,19 +539,42 @@ export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
       'claude-3-5-sonnet',
     ],
     unreliableModels: ['hf/zephyr-7b-beta'],
-    questionPrompt: buildQuestionsSystemPrompt('freelance_brief'),
+    questionPrompt: buildQuestionPrompt({
+      role: 'an agency director who writes scopes of work',
+      goal: 'the scope of work for this job',
+      focus: [
+        'The exact deliverables for this discipline (software, design, writing, video, marketing, consulting): never offer options from another discipline.',
+        'Deadline and milestones, if not said.',
+        'Fee or rate and currency, or "not agreed yet": ask as free text and never suggest an amount.',
+        'What is not included, revision rounds and who approves, only where this job is likely to grow.',
+      ],
+    }),
     fallbackQuestions: [
       {
-        id: 'budget_timeline',
-        questionText: 'What is the target project timeline and delivery horizon?',
+        id: 'deliverables',
+        questionText: 'What is the primary deliverable for this freelance contract?',
         questionType: 'single_select',
-        options: ['Rapid 2-week MVP sprint', '4-to-6 week phased delivery', 'Multi-month retainer with bi-weekly milestones'],
+        options: [
+          'Software: a web or mobile application, or a backend / API',
+          'Design: brand identity, UI/UX screens or marketing assets',
+          'Content: articles, copywriting, video or social media',
+          'Consulting: an audit, strategy or training engagement',
+        ],
       },
       {
-        id: 'deliverables_type',
-        questionText: 'What is the primary deliverable expected by the client?',
+        id: 'timeline_milestones',
+        questionText: 'What is the target delivery timeline and payment structure?',
         questionType: 'single_select',
-        options: ['Full-stack working production application', 'Figma design system with UI component library', 'Backend API & cloud infrastructure setup', 'Security & performance remediation audit'],
+        options: [
+          '2-Week Sprint (50% upfront, 50% on final staging delivery)',
+          '4-Week Phased Milestones (30% deposit / 40% mid-point / 30% handoff)',
+          'Hourly Retainer with weekly tracked time and billing caps',
+        ],
+      },
+      {
+        id: 'fee_terms',
+        questionText: 'What is the agreed fee or hourly rate, and in which currency? Write "not agreed yet" if it is still open.',
+        questionType: 'free_text',
       },
     ],
     fewShotExamples: [
@@ -377,19 +619,48 @@ export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
       'openai/gpt-oss-20b',
     ],
     unreliableModels: ['hf/zephyr-7b-beta'],
-    questionPrompt: buildQuestionsSystemPrompt('hackathon_pitch'),
+    questionPrompt: buildQuestionPrompt({
+      role: 'a hackathon judge and pitch coach',
+      goal: 'the pitch and demo plan',
+      focus: [
+        'Proof & Real Numbers: what evidence the team already has (user interviews, a pilot, test results), or none yet. Ask as free text unless the idea already gives it, and never suggest a number.',
+        'The event: its length, the time for the pitch, and the team\'s size and skills.',
+        'The one moment in the demo that judges should remember, for this idea.',
+        'Prize track, judging criteria or tools the team already knows, only if they would change the plan.',
+      ],
+    }),
     fallbackQuestions: [
       {
         id: 'hackathon_track',
         questionText: 'Which prize track or evaluation criteria is this hackathon pitch prioritizing?',
         questionType: 'single_select',
-        options: ['Grand Prize / Overall Innovation', 'Best AI / LLM Implementation', 'Best UI / UX Experience', 'Enterprise / B2B Utility', 'Open Source Impact'],
+        options: [
+          'Grand Prize / Overall Innovation & Wow Factor',
+          'Best AI / Autonomous LLM Agent Architecture',
+          'Best UI / UX Polish & Consumer Experience',
+        ],
       },
       {
-        id: 'demo_flow',
-        questionText: 'What is the single most compelling live stage demo moment?',
+        id: 'demo_wow_moment',
+        questionText: 'What is the 15-second "jaw-dropping" moment in your live demo that judges will remember?',
+        questionType: 'free_text',
+      },
+      {
+        id: 'proof_numbers',
+        questionText: 'What real number or evidence shows this problem matters (user interviews, a pilot, a sourced statistic), and where is it from? Write "none yet" if you have none.',
+        questionType: 'free_text',
+      },
+      {
+        id: 'event_format',
+        questionText: 'How long is the event, and how big is your team?',
         questionType: 'single_select',
-        options: ['Instant live processing with audible/visual output in seconds', 'Hardware camera / sensor interaction', 'Multi-user real-time collaborative sync'],
+        options: [
+          '24 hours, team of 2-3',
+          '24 hours, team of 4-5',
+          '36-48 hours, team of 2-3',
+          '36-48 hours, team of 4-5',
+          'Demo day weeks away (pitch to investors or judges)',
+        ],
       },
     ],
     fewShotExamples: [
@@ -435,13 +706,40 @@ export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
       'gpt-4o-mini',
     ],
     unreliableModels: ['hf/zephyr-7b-beta'],
-    questionPrompt: buildQuestionsSystemPrompt('no_code'),
+    questionPrompt: buildQuestionPrompt({
+      role: 'a no-code builder who plans apps for visual tools',
+      goal: 'the build plan for this no-code app',
+      focus: [
+        'Who uses the app, and the main thing each kind of user does.',
+        'The tool: ask only if the user named none. Offer Bubble, FlutterFlow, Webflow, Softr or Glide where they fit, plus "Not sure, choose for me".',
+        'What information the app keeps and who may see or change it, only if it stores data.',
+        'What should happen automatically (emails, reminders, payments, other apps), only if the idea needs it.',
+        'Never ask about programming languages or servers.',
+      ],
+    }),
     fallbackQuestions: [
       {
-        id: 'nocode_stack',
-        questionText: 'Which no-code app builder ecosystem will be the primary host?',
+        id: 'platform',
+        questionText: 'What is your primary visual builder platform?',
         questionType: 'single_select',
-        options: ['Airtable + Make.com / Zapier', 'Bubble (Full web app with internal DB)', 'Webflow + Memberstack + Stripe', 'Glide / Softr (Mobile & portal wrapper)'],
+        options: ['Bubble.io (Fullstack Web App)', 'FlutterFlow (Native iOS & Android)', 'Webflow + Wized / Xano'],
+      },
+      {
+        id: 'data_layer',
+        questionText: 'Where should the app data live?',
+        questionType: 'single_select',
+        options: ['The builder platform\'s built-in database (fastest to start)', 'External PostgreSQL / Supabase with row-level security', 'Xano or another no-code backend API'],
+      },
+      {
+        id: 'automations',
+        questionText: 'Which automations and integrations must run in the background?',
+        questionType: 'multi_select',
+        options: ['Email and notification workflows', 'User sign-up and onboarding flows', 'Third-party API syncs and webhooks', 'Scheduled reports and clean-up jobs'],
+      },
+      {
+        id: 'roles_permissions',
+        questionText: 'Who can see or change what? Describe the user roles and permissions.',
+        questionType: 'free_text',
       },
     ],
     fewShotExamples: [
@@ -485,19 +783,40 @@ export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
       'openai/gpt-oss-120b',
     ],
     unreliableModels: ['hf/zephyr-7b-beta'],
-    questionPrompt: buildQuestionsSystemPrompt('video_generation'),
+    questionPrompt: buildQuestionPrompt({
+      role: 'a director for AI video generation',
+      goal: 'the shot-by-shot video prompts',
+      focus: [
+        'What the video is for and what happens in it: the main subject and action.',
+        'Total length and shape (wide for YouTube, tall for phones), if not said.',
+        'Look and mood: realistic, animated, documentary. Offer looks that suit this subject.',
+        'Camera movement and pace in plain words, only if the user seems to care about technique.',
+        'Never ask about code, software or web technology.',
+      ],
+    }),
     fallbackQuestions: [
       {
-        id: 'video_tool',
-        questionText: 'Which AI video generator model is the primary generation target?',
+        id: 'camera_motion',
+        questionText: 'What cinematic camera movement and framing should anchor the shot?',
         questionType: 'single_select',
-        options: ['Runway Gen-3 Alpha', 'OpenAI Sora', 'Luma Dream Machine', 'Kling AI / Hailuo Minimax'],
+        options: ['Dynamic FPV Drone Sweeping Fly-Through', 'Smooth Steadicam Tracking Shot', 'Cinematic Slow Orbital Pan (360°)'],
       },
       {
-        id: 'camera_choreography',
-        questionText: 'What camera movement vector and shot choreography do you want?',
+        id: 'visual_style',
+        questionText: 'What visual style and color grade should the video have?',
         questionType: 'single_select',
-        options: ['Cinematic slow forward push-in with lens rack focus', 'Continuous dynamic orbital 360-degree Steadicam', 'High-altitude FPV drone swoop hugging terrain', 'Static locked-off telephoto with shallow depth of field'],
+        options: ['Photorealistic cinematic (35mm film look)', 'Moody neon noir with wet reflections', 'Stylized hand-drawn animation', 'Documentary handheld realism'],
+      },
+      {
+        id: 'duration_format',
+        questionText: 'What duration, aspect ratio and pacing do you want?',
+        questionType: 'single_select',
+        options: ['5-second seamless loop, 16:9, slow and smooth', '10-second clip, 16:9, steady build', '10-second vertical clip, 9:16, fast cuts'],
+      },
+      {
+        id: 'key_action',
+        questionText: 'Describe the main subject and the key action that happens in the shot.',
+        questionType: 'free_text',
       },
     ],
     fewShotExamples: [
@@ -513,8 +832,65 @@ export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
   },
 };
 
+export type RoleKey = UseCaseProfileId;
+
+export function normalizeProfileId(input?: string): UseCaseProfileId {
+  if (!input) return 'coding_agent';
+  const cleaned = input.toLowerCase().trim().replace(/-/g, '_');
+
+  if (cleaned in USE_CASE_PROFILES) {
+    return cleaned as UseCaseProfileId;
+  }
+
+  if (cleaned === 'image_prompt' || cleaned === 'img' || cleaned === 'midjourney' || cleaned === 'flux') {
+    return 'image_generation';
+  }
+  if (cleaned === 'freelance_sow' || cleaned === 'freelancer_brief' || cleaned === 'brief' || cleaned === 'contract' || cleaned === 'proposal') {
+    return 'freelance_brief';
+  }
+  if (cleaned === 'pitch' || cleaned === 'hackathon' || cleaned === 'hackathon_mvp' || cleaned === 'demo_day' || cleaned === 'investor_deck') {
+    return 'hackathon_pitch';
+  }
+  if (cleaned === 'nocode' || cleaned === 'bubble' || cleaned === 'flutterflow') {
+    return 'no_code';
+  }
+  if (cleaned === 'video' || cleaned === 'sora' || cleaned === 'runway') {
+    return 'video_generation';
+  }
+  if (cleaned === 'dev' || cleaned === 'developer' || cleaned === 'full_stack' || cleaned === 'cli_tool') {
+    return 'coding_agent';
+  }
+  if (cleaned === 'editorial' || cleaned === 'copywriting' || cleaned === 'essay' || cleaned === 'article' || cleaned === 'text' || cleaned === 'content') {
+    return 'writing';
+  }
+
+  if (cleaned.includes('image') || cleaned.includes('photo') || cleaned.includes('picture') || cleaned.includes('midjourney') || cleaned.includes('flux')) {
+    return 'image_generation';
+  }
+  if (cleaned.includes('video') || cleaned.includes('sora') || cleaned.includes('runway') || cleaned.includes('cinematic')) {
+    return 'video_generation';
+  }
+  if (cleaned.includes('freelanc') || cleaned.includes('sow') || cleaned.includes('brief') || cleaned.includes('client') || cleaned.includes('contract')) {
+    return 'freelance_brief';
+  }
+  if (cleaned.includes('pitch') || cleaned.includes('hackathon') || cleaned.includes('deck') || cleaned.includes('investor') || cleaned.includes('demo')) {
+    return 'hackathon_pitch';
+  }
+  if (cleaned.includes('no_code') || cleaned.includes('nocode') || cleaned.includes('bubble') || cleaned.includes('flutterflow')) {
+    return 'no_code';
+  }
+  if (cleaned.includes('writing') || cleaned.includes('essay') || cleaned.includes('article') || cleaned.includes('blog') || cleaned.includes('editorial') || cleaned.includes('copy')) {
+    return 'writing';
+  }
+  return 'coding_agent';
+}
+
+export function roleKey(targetType?: string): RoleKey {
+  return normalizeProfileId(targetType);
+}
+
 export function getProfileById(id: string): UseCaseProfile {
-  return USE_CASE_PROFILES[id as UseCaseProfileId] || USE_CASE_PROFILES.coding_agent;
+  return USE_CASE_PROFILES[normalizeProfileId(id)];
 }
 
 export function getUseCaseProfile(id: string): UseCaseProfile {
@@ -525,9 +901,64 @@ export function getAllProfiles(): UseCaseProfile[] {
   return Object.values(USE_CASE_PROFILES);
 }
 
-/**
- * Lightweight heuristic classifier that maps user text to the most relevant profile
- */
+const KEYWORD_DICTIONARY: Record<UseCaseProfileId, { strong: string[]; medium: string[] }> = {
+  coding_agent: {
+    strong: [
+      'typescript', 'next.js', 'react', 'fastapi', 'prisma', 'drizzle', 'sqlite', 'postgres',
+      'docker', 'graphql', 'rest api', 'cursor', 'copilot', 'endpoint', 'frontend', 'backend',
+      'fullstack', 'compiler', 'npm', 'pnpm', 'vitest', 'jest', 'tailwind', 'schema', 'orm',
+    ],
+    medium: ['code', 'build', 'app', 'function', 'class', 'test', 'deploy', 'system', 'api', 'model'],
+  },
+  image_generation: {
+    strong: [
+      'midjourney', 'flux', 'dall-e', 'stable diffusion', 'photorealistic', '35mm', 'octane render',
+      'unreal engine', 'chiaroscuro', 'bokeh', 'cinematic lighting', 'aspect ratio', '--ar',
+      'hyperrealistic', 'film grain', '8k resolution', 'cinestill', 'kodak portra',
+      'logo', 'poster', 'wallpaper',
+    ],
+    medium: ['image', 'photo', 'picture', 'render', 'illustration', 'portrait', 'lighting', 'visual', 'shot', 'camera'],
+  },
+  writing: {
+    strong: [
+      'essay', 'blog post', 'article', 'whitepaper', 'newsletter', 'editorial', 'op-ed',
+      'copywriting', 'storytelling', 'press release', 'speech', 'manifesto', 'case study',
+    ],
+    medium: ['write', 'draft', 'tone of voice', 'narrative', 'story', 'arguments', 'content', 'author', 'publish', 'chapter'],
+  },
+  freelance_brief: {
+    strong: [
+      'scope of work', 'sow', 'upwork', 'freelance', 'contractor', 'hourly rate', 'milestone',
+      'payment schedule', 'client deliverable', 'acceptance criteria', 'revisions', 'fixed price',
+    ],
+    medium: ['client', 'budget', 'timeline', 'quote', 'retainer', 'freelancer', 'handoff', 'proposal', 'agreement', 'scope'],
+  },
+  hackathon_pitch: {
+    strong: [
+      'pitch deck', 'hackathon', 'demo day', 'investor', 'venture capital', 'tam', 'sam', 'som',
+      'elevator pitch', 'bounty', 'judging criteria', 'secret sauce', 'seed round',
+    ],
+    medium: ['pitch', 'judges', 'demo', 'prize', 'competition', 'slide', 'funding', 'deck', 'hook'],
+  },
+  video_generation: {
+    strong: ['runway', 'sora', 'luma', 'kling', 'pika', 'cinematography', 'frame rate', 'fps', 'camera pan', 'drone shot'],
+    medium: ['video', 'animation', 'clip', 'motion'],
+  },
+  no_code: {
+    strong: ['bubble.io', 'bubble', 'flutterflow', 'webflow', 'make.com', 'zapier', 'airtable', 'xano'],
+    medium: ['no-code', 'nocode', 'low-code', 'visual app'],
+  },
+};
+
+/** Whole words only (a plural "s" is fine): "som", "sam" and "orm" used to match inside "something", "same" and "platform". */
+export function hasWord(text: string, keyword: string): boolean {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}s?(?![a-z0-9])`).test(text);
+}
+
+const CLEAR_LEAD = 2.5;
+const SUGGESTION_MIN_CONFIDENCE = 0.45;
+
 export function classifyUseCase(ideaText: string, currentTarget?: string): {
   profileId: UseCaseProfileId;
   detectedProfileId: UseCaseProfileId;
@@ -537,56 +968,78 @@ export function classifyUseCase(ideaText: string, currentTarget?: string): {
   matchedKeywords: string[];
   label: string;
 } {
-  const text = (ideaText || '').toLowerCase();
+  const currentProfileId = normalizeProfileId(currentTarget);
+  const text = (ideaText || '').toLowerCase().trim();
 
-  const rules: { id: UseCaseProfileId; keywords: string[] }[] = [
-    {
-      id: 'video_generation',
-      keywords: ['video', 'cinematic', 'camera movement', 'runway', 'sora', 'luma', 'dolly', 'fps', 'timelapse'],
-    },
-    {
-      id: 'image_generation',
-      keywords: ['image', 'photo', 'midjourney', 'flux', 'dall-e', 'portrait', 'illustration', 'wallpaper', '35mm', 'hasselblad'],
-    },
-    {
-      id: 'hackathon_pitch',
-      keywords: ['hackathon', 'pitch', 'demo', 'judges', 'sprint', 'presentation', 'investor', 'deck', 'hook'],
-    },
-    {
-      id: 'freelance_brief',
-      keywords: ['freelance', 'brief', 'sow', 'scope of work', 'client', 'milestones', 'deliverables', 'contract', 'hourly'],
-    },
-    {
-      id: 'no_code',
-      keywords: ['no-code', 'nocode', 'airtable', 'make.com', 'zapier', 'bubble', 'softr', 'glide', 'webflow'],
-    },
-    {
-      id: 'writing',
-      keywords: ['essay', 'article', 'writing', 'blog', 'post-mortem', 'whitepaper', 'editorial', 'newsletter', 'manifesto'],
-    },
-    {
-      id: 'coding_agent',
-      keywords: ['code', 'react', 'next.js', 'typescript', 'api', 'database', 'backend', 'full-stack', 'cursor', 'agent', 'auth', 'postgres'],
-    },
-  ];
+  if (!text) {
+    return {
+      profileId: currentProfileId,
+      detectedProfileId: currentProfileId,
+      suggestedProfile: null,
+      isConfirmed: true,
+      confidence: 0.5,
+      matchedKeywords: [],
+      label: USE_CASE_PROFILES[currentProfileId].name,
+    };
+  }
 
-  let bestMatch: UseCaseProfileId = 'coding_agent';
-  let bestScore = 0;
-  let bestMatchedKeywords: string[] = [];
+  const scores: Record<UseCaseProfileId, { score: number; matches: string[] }> = {
+    coding_agent: { score: 0, matches: [] },
+    image_generation: { score: 0, matches: [] },
+    writing: { score: 0, matches: [] },
+    freelance_brief: { score: 0, matches: [] },
+    hackathon_pitch: { score: 0, matches: [] },
+    video_generation: { score: 0, matches: [] },
+    no_code: { score: 0, matches: [] },
+  };
 
-  for (const rule of rules) {
-    const matched = rule.keywords.filter((kw) => text.includes(kw));
-    if (matched.length > bestScore) {
-      bestScore = matched.length;
-      bestMatch = rule.id;
-      bestMatchedKeywords = matched;
+  for (const [profileKey, dict] of Object.entries(KEYWORD_DICTIONARY) as [UseCaseProfileId, { strong: string[]; medium: string[] }][]) {
+    for (const kw of dict.strong) {
+      if (hasWord(text, kw)) {
+        scores[profileKey].score += 3.5;
+        if (!scores[profileKey].matches.includes(kw)) {
+          scores[profileKey].matches.push(kw);
+        }
+      }
+    }
+    for (const kw of dict.medium) {
+      if (hasWord(text, kw)) {
+        scores[profileKey].score += 1.2;
+        if (!scores[profileKey].matches.includes(kw)) {
+          scores[profileKey].matches.push(kw);
+        }
+      }
     }
   }
 
-  const confidence = Math.min(1, Math.max(0.4, bestScore * 0.25));
-  const normalizedCurrent = String(currentTarget || '').replace(/[-_]/g, '').toLowerCase();
-  const normalizedDetected = String(bestMatch).replace(/[-_]/g, '').toLowerCase();
-  const isConfirmed = Boolean(currentTarget && (normalizedCurrent === normalizedDetected || normalizedCurrent.includes(normalizedDetected) || normalizedDetected.includes(normalizedCurrent)));
+  let bestMatch: UseCaseProfileId = currentProfileId;
+  let highestScore = 0;
+
+  for (const [profileId, data] of Object.entries(scores) as [UseCaseProfileId, { score: number; matches: string[] }][]) {
+    if (data.score > highestScore) {
+      highestScore = data.score;
+      bestMatch = profileId;
+    }
+  }
+
+  const currentScore = scores[currentProfileId].score;
+
+  if (highestScore === 0) {
+    return {
+      profileId: currentProfileId,
+      detectedProfileId: currentProfileId,
+      suggestedProfile: null,
+      isConfirmed: true,
+      confidence: 0.5,
+      matchedKeywords: [],
+      label: USE_CASE_PROFILES[currentProfileId].name,
+    };
+  }
+
+  const confidence = Math.min(0.98, Math.max(0.4, Number((highestScore / (highestScore + 4)).toFixed(2))));
+  const isConfirmed =
+    bestMatch === currentProfileId ||
+    (currentScore > 0 && highestScore - currentScore < CLEAR_LEAD);
 
   return {
     profileId: bestMatch,
@@ -594,16 +1047,47 @@ export function classifyUseCase(ideaText: string, currentTarget?: string): {
     suggestedProfile: isConfirmed ? null : USE_CASE_PROFILES[bestMatch],
     isConfirmed,
     confidence,
-    matchedKeywords: bestMatchedKeywords,
+    matchedKeywords: scores[bestMatch].matches,
     label: USE_CASE_PROFILES[bestMatch].name,
   };
+}
+
+export function suggestProfile(ideaText: string, selectedProfile?: string): UseCaseProfileId | undefined {
+  const c = classifyUseCase(ideaText, selectedProfile);
+  return !c.isConfirmed && c.confidence >= SUGGESTION_MIN_CONFIDENCE ? c.detectedProfileId : undefined;
+}
+
+/** Built-in questions that fit any idea. */
+export const NEUTRAL_QUESTIONS: Question[] = [
+  { id: 'what', questionText: 'What do you want to make?', questionType: 'free_text' },
+  {
+    id: 'who',
+    questionText: 'Who is it for?',
+    questionType: 'single_select',
+    options: ['Just me', 'Friends or family', 'My team or company', 'Customers or the public', 'Not sure, choose for me'],
+  },
+  { id: 'must_have', questionText: 'What must it do or contain?', questionType: 'free_text' },
+];
+
+/** Their built-in questions only make sense inside the field (frameworks, prize tracks, payment terms). */
+const SPECIALISED_FALLBACK: UseCaseProfileId[] = ['coding_agent', 'no_code', 'freelance_brief', 'hackathon_pitch'];
+
+/**
+ * The questions shown when the AI fails or its answer is unusable. Nobody judged the text then, so "how was your
+ * weekend" must not get framework questions: a specialised profile needs at least one word that points to it.
+ */
+export function fallbackQuestionsFor(ideaText: string, profile: UseCaseProfile): Question[] {
+  if (!SPECIALISED_FALLBACK.includes(profile.id)) return profile.fallbackQuestions;
+  const { strong, medium } = KEYWORD_DICTIONARY[profile.id];
+  const text = (ideaText || '').toLowerCase();
+  return [...strong, ...medium].some((keyword) => hasWord(text, keyword)) ? profile.fallbackQuestions : NEUTRAL_QUESTIONS;
 }
 
 /**
  * Validates output text against forbidden terms for a given profile
  */
 export function validatePromptAgainstForbiddenTerms(
-  text: string,
+  content: string,
   profileOrId: UseCaseProfile | UseCaseProfileId | string
 ): {
   valid: boolean;
@@ -611,12 +1095,12 @@ export function validatePromptAgainstForbiddenTerms(
   violations: string[];
   count: number;
 } {
-  const profileId = typeof profileOrId === 'string' ? profileOrId : profileOrId.id;
-  const profile = getProfileById(profileId);
+  const profile = typeof profileOrId === 'string' ? getProfileById(profileOrId) : profileOrId;
+  const lowerContent = (content || '').toLowerCase();
   const violations: string[] = [];
 
   for (const term of profile.forbiddenTerms) {
-    if (text.toLowerCase().includes(term.toLowerCase())) {
+    if (lowerContent.includes(term.toLowerCase())) {
       violations.push(term);
     }
   }

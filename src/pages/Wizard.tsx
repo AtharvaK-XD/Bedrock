@@ -122,12 +122,18 @@ export default function Wizard() {
     setIdea(nextIdea);
     setNeedsDetail(null);
     setSuggestedSwitch(null);
+    if (questions.length > 0) setQuestions([]);
+    if (Object.keys(answers).length > 0) setAnswers({});
+    if (step !== 1) setStep(1);
   };
 
   const handleTargetTypeChange = (nextTargetType: TargetTypeOption) => {
     setTargetType(nextTargetType);
     setNeedsDetail(null);
     setSuggestedSwitch(null);
+    if (questions.length > 0) setQuestions([]);
+    if (Object.keys(answers).length > 0) setAnswers({});
+    if (step !== 1) setStep(1);
   };
 
   const [errorBanner, setErrorBanner] = useState<{
@@ -597,62 +603,63 @@ export default function Wizard() {
               </BorderBeam>
 
               {/* Calm Neutral Refusal Panel ("needs_detail") */}
-              <AnimatePresence>
-                {needsDetail && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -8, scale: 0.98 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -8, scale: 0.98 }}
-                    transition={{ duration: 0.22 }}
-                    className="mt-5"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <div className="rounded-2xl p-4 sm:p-5 border border-white/15 bg-sf-0c0e14/90 backdrop-blur-xl shadow-xl">
-                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                        <div className="flex items-start gap-3.5 min-w-0">
-                          <div className="w-10 h-10 rounded-xl border border-white/15 bg-white/[0.06] text-zinc-200 flex items-center justify-center shrink-0 mt-0.5">
-                            <MessageSquare className="w-5 h-5" />
+              <div aria-live="polite" aria-atomic="true">
+                <AnimatePresence>
+                  {needsDetail && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -8, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                      transition={{ duration: 0.22 }}
+                      className="mt-5"
+                      role="status"
+                    >
+                      <div className="rounded-2xl p-4 sm:p-5 border border-white/15 bg-sf-0c0e14/90 backdrop-blur-xl shadow-xl">
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                          <div className="flex items-start gap-3.5 min-w-0">
+                            <div className="w-10 h-10 rounded-xl border border-white/15 bg-white/[0.06] text-zinc-200 flex items-center justify-center shrink-0 mt-0.5">
+                              <MessageSquare className="w-5 h-5" aria-hidden="true" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm text-zinc-100 leading-relaxed font-sans">
+                                {needsDetail.message}
+                              </p>
+                              {needsDetail.examples.length > 0 && (
+                                <div className="mt-3 flex flex-wrap gap-2">
+                                  {needsDetail.examples.map((example) => (
+                                    <button
+                                      key={example}
+                                      type="button"
+                                      onClick={() => {
+                                        setIdea(example);
+                                        setNeedsDetail(null);
+                                      }}
+                                      className="px-3 py-1.5 rounded-xl text-xs font-mono text-zinc-200 bg-white/[0.05] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 transition-colors cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400"
+                                    >
+                                      {example}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
                           </div>
-                          <div className="min-w-0">
-                            <p className="text-sm text-zinc-100 leading-relaxed font-sans">
-                              {needsDetail.message}
-                            </p>
-                            {needsDetail.examples.length > 0 && (
-                              <div className="mt-3 flex flex-wrap gap-2">
-                                {needsDetail.examples.map((example) => (
-                                  <button
-                                    key={example}
-                                    type="button"
-                                    onClick={() => {
-                                      setIdea(example);
-                                      setNeedsDetail(null);
-                                    }}
-                                    className="px-3 py-1.5 rounded-xl text-xs font-mono text-zinc-200 bg-white/[0.05] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 transition-colors cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400"
-                                  >
-                                    {example}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        </div>
 
-                        {needsDetail.canOverride && (
-                          <button
-                            type="button"
-                            disabled={isGenerating}
-                            onClick={() => handleGenerateQuestions({ force: true })}
-                            className="px-4 py-2 rounded-xl text-xs font-medium text-zinc-200 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 transition-colors cursor-pointer self-end sm:self-start shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400 disabled:opacity-50"
-                          >
-                            Continue anyway
-                          </button>
-                        )}
+                          {needsDetail.canOverride && (
+                            <button
+                              type="button"
+                              disabled={isGenerating}
+                              onClick={() => handleGenerateQuestions({ force: true })}
+                              className="px-4 py-2 rounded-xl text-xs font-medium text-zinc-200 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 transition-colors cursor-pointer self-end sm:self-start shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400 disabled:opacity-50"
+                            >
+                              Continue anyway
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
 
               {/* Suggested Target Type Switch Banner */}
               <AnimatePresence>
@@ -795,6 +802,7 @@ export default function Wizard() {
                           onClick={() => setErrorBanner(null)}
                           className="p-2 rounded-xl text-white/40 hover:text-white hover:bg-white/5 transition-colors cursor-pointer text-xs"
                           title="Dismiss notice"
+                          aria-label="Dismiss notice"
                         >
                           ✕
                         </button>
@@ -866,6 +874,7 @@ export default function Wizard() {
                             <div className="pl-12">
                               {qType === 'free_text' && (
                                 <Input 
+                                  aria-label={qText}
                                   value={answers[qId] as string || ''}
                                   maxLength={1000}
                                   onChange={(e) => setAnswers(prev => ({ ...prev, [qId]: e.target.value }))}
@@ -876,6 +885,7 @@ export default function Wizard() {
                               {qType === 'single_select' && (
                                 <div className="relative">
                                   <select 
+                                    aria-label={qText}
                                     className="flex h-12 w-full appearance-none rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-base text-white transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-500/50 hover:border-white/20"
                                     value={answers[qId] as string || ''}
                                     onChange={(e) => setAnswers(prev => ({ ...prev, [qId]: e.target.value }))}

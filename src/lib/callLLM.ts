@@ -822,6 +822,8 @@ export interface CallLLMOptions {
   userIdea?: string;
   /** Enable strict validation against schema & forbidden-term list with automatic single repair retry */
   validateAndRetry?: boolean;
+  /** True when the user clicked "Continue anyway" to override a model's not_a_request verdict */
+  force?: boolean;
 }
 
 export interface CallLLMResult {
@@ -911,16 +913,19 @@ export function buildTunedPrompt(
 
   // 6. Build Effective System Prompt
   const baseSystem = options?.systemPrompt || 'You are Bedrock’s Principal System Architect and Prompt Engineer.';
-  const effectiveSystemPrompt = [
-    baseSystem,
-    userDirectivesBlock,
-    domainGuardrails,
-    ragBlock,
-    purposeContext,
-    extraWording,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const effectiveSystemPrompt =
+    purpose === 'questions' && options?.systemPrompt
+      ? [baseSystem, userDirectivesBlock].filter(Boolean).join('\n\n')
+      : [
+          baseSystem,
+          userDirectivesBlock,
+          domainGuardrails,
+          ragBlock,
+          purposeContext,
+          extraWording,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
 
   // 7. Build Effective User Prompt (incorporating sliced few-shot examples and secret scrubbing)
   const scrubbedUserPrompt = scrubSecrets(userPrompt);
@@ -1072,7 +1077,12 @@ export async function callLLMWithMeta(
     const userIdea = options?.userIdea || prompt;
 
     if (purpose === 'questions') {
-      const qVal = validateQuestionsOutput(text, targetType, userIdea);
+      const qVal = validateQuestionsOutput(
+        text,
+        targetType,
+        userIdea,
+        options?.force ? { force: true } : undefined
+      );
       if (!qVal.isValid) {
         validationPassed = false;
         validationIssues = qVal.issues.map((i: ValidationIssue) => i.message);
@@ -1099,7 +1109,12 @@ export async function callLLMWithMeta(
             options
           );
 
-          const retryVal = validateQuestionsOutput(retryRes.text, targetType, userIdea);
+          const retryVal = validateQuestionsOutput(
+            retryRes.text,
+            targetType,
+            userIdea,
+            options?.force ? { force: true } : undefined
+          );
           if (retryVal.isValid) {
             text = retryRes.text;
             repaired = true;

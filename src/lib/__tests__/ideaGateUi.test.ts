@@ -345,3 +345,178 @@ describe('resolveSuggestedTarget profile mapping', () => {
     expect(resolveSuggestedTarget(undefined)).toBeNull();
   });
 });
+
+describe('Part 2 & 3: built-in neutral fallback, desktop own-key parity & validation', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('website offline: "hii" returns needs_detail with no questions, and "how was your weekend" returns NEUTRAL_QUESTIONS', async () => {
+    stubEnvironment({ desktop: false });
+    const fetchSpy = vi.fn().mockRejectedValue(new Error('offline'));
+    globalThis.fetch = fetchSpy as any;
+
+    const hiiRes = await generateQuestions({ ideaText: 'hii', targetType: 'coding_agent' });
+    expect(hiiRes).toMatchObject({ status: 'needs_detail', reason: 'greeting', canOverride: false });
+
+    const chatRes = await generateQuestions({ ideaText: 'how was your weekend', targetType: 'coding_agent' });
+    expect(chatRes.status).toBe('questions');
+    if (chatRes.status === 'questions') {
+      expect(chatRes.questions.map((q) => q.id)).toEqual(['what', 'who', 'must_have']);
+      expect(JSON.stringify(chatRes.questions)).not.toMatch(/framework|ORM|database|runtime/i);
+    }
+  });
+
+  it('fallbackQuestionsFor uses hasWord and NEUTRAL_QUESTIONS on specialised profiles only', async () => {
+    const { fallbackQuestionsFor, getUseCaseProfile, NEUTRAL_QUESTIONS } = await import('../useCaseProfiles');
+    const codingProfile = getUseCaseProfile('coding_agent');
+    const pitchProfile = getUseCaseProfile('hackathon_pitch');
+    const imageProfile = getUseCaseProfile('image_generation');
+
+    expect(fallbackQuestionsFor('how was your weekend', codingProfile)).toEqual(NEUTRAL_QUESTIONS);
+    expect(fallbackQuestionsFor('something nice', pitchProfile)).toEqual(NEUTRAL_QUESTIONS);
+    expect(fallbackQuestionsFor('build a react typescript dashboard', codingProfile)).toEqual(
+      codingProfile.fallbackQuestions
+    );
+    expect(fallbackQuestionsFor('how was your weekend', imageProfile)).toEqual(imageProfile.fallbackQuestions);
+  });
+
+  it('desktop with own keys when server is down: stops "hii" even with force: true, and makes 0 provider calls', async () => {
+    stubEnvironment({ desktop: true, withKey: true });
+    const providerCalls: string[] = [];
+    globalThis.fetch = vi.fn(async (url: string) => {
+      if (String(url).includes('/api/ai/')) throw new Error('offline');
+      providerCalls.push(String(url));
+      return jsonRes(200, {});
+    }) as any;
+
+    const res1 = await generateQuestions({ ideaText: 'hii', targetType: 'coding_agent' });
+    expect(res1).toMatchObject({ status: 'needs_detail', reason: 'greeting', canOverride: false });
+    expect(providerCalls).toEqual([]);
+
+    const resForced = await generateQuestions({ ideaText: 'hii', targetType: 'coding_agent' }, { force: true });
+    expect(resForced).toMatchObject({ status: 'needs_detail', reason: 'greeting', canOverride: false });
+    expect(providerCalls).toEqual([]);
+
+    await expect(
+      synthesizePrompt({ ideaText: 'hii', targetType: 'coding_agent' }, [], [])
+    ).rejects.toMatchObject({ code: 'IDEA_NEEDS_DETAIL', statusCode: 422 });
+    expect(providerCalls).toEqual([]);
+
+    await expect(refinePrompt('# Prompt', 'hii')).rejects.toMatchObject({
+      code: 'IDEA_NEEDS_DETAIL',
+      statusCode: 422,
+    });
+    expect(providerCalls).toEqual([]);
+  });
+
+  it('desktop own-key path: "not_a_request" sets canOverride: true, "Continue anyway" adds FORCED_REQUEST_RULE, and clear returns []', async () => {
+    stubEnvironment({ desktop: true, withKey: true });
+    const bodies: any[] = [];
+    let callIdx = 0;
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/ai/')) throw new Error('offline');
+      bodies.push(JSON.parse(String(init?.body || '{}')));
+      callIdx++;
+      const payload =
+        callIdx === 1
+          ? { intent: 'not_a_request', clarity: 'vague', questions: [] }
+          : callIdx === 2
+            ? {
+                intent: 'request',
+                clarity: 'vague',
+                questions: [
+                  { id: 'q1', questionText: 'What should this project accomplish?', questionType: 'free_text' },
+                  { id: 'q2', questionText: 'Who is going to use it?', questionType: 'free_text' },
+                ],
+              }
+            : { intent: 'request', clarity: 'clear', questions: [] };
+      return jsonRes(200, {
+        candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
+      });
+    }) as any;
+
+    const refused = await generateQuestions({ ideaText: 'why is the sky blue', targetType: 'coding_agent' });
+    expect(refused).toMatchObject({ status: 'needs_detail', reason: 'not_a_request', canOverride: true });
+
+    const forced = await generateQuestions(
+      { ideaText: 'why is the sky blue', targetType: 'coding_agent' },
+      { force: true }
+    );
+    expect(forced.status).toBe('questions');
+    if (forced.status === 'questions') {
+      expect(forced.questions).toHaveLength(2);
+    }
+    const systemText1 = String(bodies[0]?.systemInstruction?.parts?.[0]?.text || '');
+    const userText1 = String(bodies[0]?.contents?.[0]?.parts?.[0]?.text || '');
+    const systemText2 = String(bodies[1]?.systemInstruction?.parts?.[0]?.text || '');
+    expect(userText1).not.toContain('Generate exactly 3 to 4');
+    expect(systemText1).not.toContain('the user confirmed that this is an idea');
+    expect(systemText2).toContain('the user confirmed that this is an idea');
+
+    const cleared = await generateQuestions({
+      ideaText: 'Build a small CLI in Rust that converts CSV to JSON',
+      targetType: 'coding_agent',
+    });
+    expect(cleared).toEqual({
+      status: 'questions',
+      clarity: 'clear',
+      questions: [],
+    });
+  });
+
+  it('validateQuestionsOutput & normalizeQuestions enforce clarity mins/maxes and 250/5/100 caps', async () => {
+    const { validateQuestionsOutput, buildRepairMessage } = await import('../validation');
+    const { normalizeQuestions } = await import('../useCaseProfiles');
+    const aiPromptsMod = await import('../aiPrompts');
+
+    expect((aiPromptsMod as Record<string, unknown>).buildQuestionsSystemPrompt).toBeUndefined();
+    expect(aiPromptsMod.FINAL_INTEGRITY_CHECK).toContain('FINAL INTEGRITY CHECK');
+
+    const repair = buildRepairMessage({
+      previousOutput: 'bad',
+      validation: { isValid: false, issues: [{ type: 'schema', message: 'bad' }], forbiddenTermsFound: [], missingSections: [] },
+      targetType: 'coding_agent',
+      userIdea: 'chess',
+      mode: 'questions',
+    });
+    expect(repair.repairUserPrompt).not.toContain('3 to 4');
+    expect(repair.repairSystemPrompt).not.toContain('3 to 4');
+
+    const clearValid = validateQuestionsOutput(
+      JSON.stringify({ intent: 'request', clarity: 'clear', questions: [] }),
+      'coding_agent',
+      'chess'
+    );
+    expect(clearValid.isValid).toBe(true);
+    expect(clearValid.data).toEqual([]);
+
+    const partialValid = validateQuestionsOutput(
+      JSON.stringify({
+        intent: 'request',
+        clarity: 'partial',
+        questions: [{ id: 'q1', questionText: 'Which platforms must it run on?', questionType: 'free_text' }],
+      }),
+      'coding_agent',
+      'chess'
+    );
+    expect(partialValid.isValid).toBe(true);
+    expect(partialValid.data).toHaveLength(1);
+
+    const capped = normalizeQuestions([
+      {
+        id: 'q1',
+        questionText: 'A'.repeat(300),
+        questionType: 'single_select',
+        options: ['1', '2', '3', '4', '5', '6', '7'].map((n) => `${n}-${'B'.repeat(120)}`),
+      },
+    ]);
+    expect(capped[0].questionText).toHaveLength(250);
+    expect(capped[0].options).toHaveLength(5);
+    expect(capped[0].options?.[0]).toHaveLength(100);
+  });
+});
