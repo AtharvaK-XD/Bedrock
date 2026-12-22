@@ -21,6 +21,7 @@ import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
 import { buildRefineSystemPrompt, extractRefineResult } from '../_lib/aiPrompts.js';
 import { inferRoleFromDocument, stripInternalChecklist } from '../_lib/validation.js';
 import { roleKey } from '../_lib/useCaseProfiles.js';
+import { INSTRUCTION_MESSAGE, rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -62,6 +63,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (limitError) {
     return res.status(400).json({ error: limitError });
   }
+
+  // "hii" is not a change request: no AI call and no quota for it (it did count for the rate limit above)
+  if (rejectedIdea(instruction, { route: 'ai/refine', requestId, startTime })) return sendNeedsDetailError(res, INSTRUCTION_MESSAGE);
 
   // Server-side usage quota (per user, or per client IP for anonymous callers); fails closed
   const quota = await reserveQuota({ bucket: 'assist', endpoint: 'ai/refine', user, ip });

@@ -125,8 +125,11 @@ export function clientAbortSignal(res: VercelResponse): AbortSignal {
 export function logAiRequest(entry: {
   route: string;
   requestId: string;
-  /** 'aborted' = the client left before the answer was finished (not an error, so error alerts stay quiet) */
-  outcome: 'success' | 'error' | 'fallback' | 'aborted';
+  /**
+   * 'aborted' = the client left before the answer was finished (not an error, so error alerts stay quiet).
+   * 'rejected_input' = the text was not a request; `code` says why, and `model` is there only when the AI decided.
+   */
+  outcome: 'success' | 'error' | 'fallback' | 'aborted' | 'rejected_input';
   latencyMs: number;
   model?: string;
   code?: string;

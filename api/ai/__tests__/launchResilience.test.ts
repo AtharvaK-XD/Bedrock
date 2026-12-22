@@ -120,7 +120,7 @@ describe('the AI budget is counted from the request\'s arrival', () => {
   it.each([
     ['synthesize', () => synthesize(mockReq({ idea: { rawText: 'an idea' } }), mockRes()), 'a long enough prompt document'],
     ['synthesize stream', () => synthesize(mockReq({ idea: { rawText: 'an idea' }, stream: true }), mockRes()), 'text'],
-    ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes()), '<updated_prompt>new</updated_prompt>'],
+    ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes()), '<updated_prompt>new</updated_prompt>'],
     ['test', () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes()), 'hi'],
     ['test stream', () => testEndpoint(mockReq({ prompt: 'hello', stream: true }), mockRes()), 'hi'],
     ['generate-questions', () => generateQuestions(mockReq({ ideaText: 'an app' }), mockRes()), VALID_QUESTIONS],
@@ -176,7 +176,7 @@ describe('usage traces never hold back the answer', () => {
   it.each([
     ['test (JSON)', () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes())],
     ['test (stream)', () => testEndpoint(mockReq({ prompt: 'hello', stream: true }), mockRes())],
-    ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes())],
+    ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes())],
     ['generate-questions', () => generateQuestions(mockReq({ ideaText: 'an app' }), mockRes())],
   ])('%s', async (name, call) => {
     h.executeAiCompletion.mockResolvedValue({ text: name === 'generate-questions' ? VALID_QUESTIONS : '<updated_prompt>new</updated_prompt>', model: 'm' });

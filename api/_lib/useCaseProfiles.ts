@@ -7,6 +7,9 @@ import {
   NO_CODE_MASTER_PROMPT,
   WRITING_MASTER_PROMPT,
 } from './masterRolePrompts.js';
+import { buildQuestionPrompt, QUESTION_OUTPUT_FORMAT } from './questionPrompts.js';
+
+export { QUESTION_OUTPUT_FORMAT };
 
 export type UseCaseProfileId =
   | 'coding-agent'
@@ -51,22 +54,6 @@ export interface UseCaseProfile {
   fewShotExamples: FewShotExample[];
   fallbackQuestions: QuestionOutput[];
 }
-
-/**
- * Output contract appended to every profile's questionPrompt. Without exact key names, models answer
- * with their own ("question", "type") and the wizard shows blank cards. normalizeQuestions() below
- * repairs the common variants, but the prompt should get the right keys in the first place.
- */
-export const QUESTION_OUTPUT_FORMAT = `OUTPUT FORMAT (strict): reply with ONLY a JSON array: no markdown fences, no comments, no text before or after it. Use exactly these key names ("questionText", not "question"; "questionType", not "type"), matching this schema:
-[
-  {
-    "id": "q1",
-    "questionText": "Question string here?",
-    "questionType": "single_select",
-    "options": ["Option A", "Option B", "Option C"]
-  }
-]
-Rules: "questionType" must be one of "single_select", "multi_select" or "free_text". "single_select" and "multi_select" need 3 to 5 options (each a short string); "free_text" has no "options" key. Ask 3 to 4 questions and number the ids q1, q2, q3, q4.`;
 
 const QUESTION_TYPES = ['single_select', 'multi_select', 'free_text'] as const;
 type QuestionKind = (typeof QUESTION_TYPES)[number];
@@ -149,6 +136,50 @@ export function normalizeQuestions(raw: unknown): QuestionOutput[] {
   return questions;
 }
 
+/** What the model decided about the user's text, already checked (see parseQuestionReply). */
+export interface QuestionReply {
+  intent: 'request' | 'not_a_request';
+  clarity: 'vague' | 'partial' | 'clear';
+  questions: QuestionOutput[];
+}
+
+/** The JSON value in a model answer: the whole text, or the first object / list inside surrounding text. */
+function readJson(text: string): unknown {
+  const t = text.trim();
+  try {
+    return JSON.parse(t);
+  } catch {
+    const list = t.indexOf('[');
+    const object = t.indexOf('{');
+    const isList = list >= 0 && (object < 0 || list < object);
+    const start = isList ? list : object;
+    try {
+      return JSON.parse(t.slice(Math.max(start, 0), t.lastIndexOf(isList ? ']' : '}') + 1));
+    } catch {
+      // Not the JSON error itself: it quotes the answer, which can repeat the user's idea, and callers log errors
+      throw Object.assign(new Error('The answer holds no usable JSON'), { code: 'QUESTIONS_UNREADABLE' });
+    }
+  }
+}
+
+/**
+ * Reads the model's answer without trusting it: the user's text may have steered it. Only the exact known values count.
+ * Anything else is a vague request, so a real idea is never refused by mistake, and "clear" without a list of questions
+ * is not believed either. A plain list (the older format, which models still fall back to) is a vague request too.
+ * Throws when there is no JSON at all.
+ */
+export function parseQuestionReply(text: string): QuestionReply {
+  const raw = readJson(text);
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const questions = normalizeQuestions(raw);
+  const known = Array.isArray(obj.questions) && (obj.clarity === 'partial' || obj.clarity === 'clear');
+  return {
+    intent: obj.intent === 'not_a_request' ? 'not_a_request' : 'request',
+    clarity: known ? (obj.clarity as 'partial' | 'clear') : 'vague',
+    questions,
+  };
+}
+
 // ----------------- Profiles Configuration -----------------
 
 export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
@@ -175,21 +206,17 @@ export const USE_CASE_PROFILES: Record<UseCaseProfileId, UseCaseProfile> = {
       'magic strings',
       'synchronous blocking loop',
     ],
-    questionPrompt: `You are Bedrock's Principal Coding Agent Architect.
-Your task is to analyze the user's software engineering concept and generate exactly 3 to 4 high-leverage clarifying questions to scope the autonomous agent's workspace.
-
-STRICT ANTI-HALLUCINATION & RELEVANCE RULES:
-1. Stay strictly grounded in the user's domain. Never ask generic questions like "What color should buttons be?" or "Should the app be user friendly?".
-2. Every option provided in the options array must be a concrete, real, currently supported technology (e.g. Next.js 16, Vite + React 19, FastAPI, Drizzle ORM, Prisma, PostgreSQL 18).
-3. Probe exact runtime constraints, data contracts, and failure handling modes.
-
-FOCUS DIMENSIONS:
-1. Architectural Deployment & Runtime: Next.js 16 App Router vs Vite React 19 SPA vs FastAPI / Node REST.
-2. Data Layer & Schema Contracts: PostgreSQL 17+ with Drizzle ORM vs Prisma ORM vs Supabase RLS vs Neon Serverless Postgres.
-3. State & Edge Case Handling: Optimistic UI with rollback vs pessimistic transactional blocking vs CQRS event sourcing.
-4. Testing & Verification: Vitest unit tests + Playwright E2E vs Jest.
-
-${QUESTION_OUTPUT_FORMAT}`,
+    questionPrompt: buildQuestionPrompt({
+      role: 'a senior software architect who scopes projects for AI coding agents',
+      goal: 'the rulebook an AI coding agent will follow to build this software',
+      focus: [
+        'Who uses it, and the one task it must do well in the first version.',
+        'Where it runs (website, phone app, desktop, command line, bot), if the idea leaves that open.',
+        'Data and accounts: ask only if the idea stores data or has users (what is stored, who may see it, sign-in).',
+        'Technology: ask only if the user sounds technical or named part of a stack. Then offer current, real choices that fit what they named.',
+        'Payments, other services, scale or a hard limit (budget, deadline, offline use), only if the idea points to them.',
+      ],
+    }),
     synthesisPrompt: CODING_AGENT_MASTER_PROMPT,
     fallbackQuestions: [
       {
@@ -272,20 +299,17 @@ ${QUESTION_OUTPUT_FORMAT}`,
       'git',
       'tsc --noEmit',
     ],
-    questionPrompt: `You are Bedrock's Master AI Art Director and Hollywood Cinematographer.
-Your task is to analyze the user's visual concept and generate exactly 3 to 4 high-leverage clarifying questions to craft the ultimate AI image prompt.
-
-CRITICAL MANDATE (STRICT ZERO CODE):
-- ABSOLUTELY ZERO CODE, ZERO PROGRAMMING LANGUAGES, ZERO DATABASES, ZERO APIS, AND ZERO SOFTWARE TECH STACKS.
-- If you ask any question about coding, frameworks, databases, or terminal commands, it is an AUTOMATIC FAILURE.
-
-FOCUS DIMENSIONS:
-1. Artistic Medium & Photographic Aesthetic: Ultra-realistic 35mm film photography, 70mm IMAX cinema, Renaissance chiaroscuro oil painting, Unreal Engine 5 render, or anime watercolor.
-2. Camera Optics & Lens Physics: 24mm wide-angle, 50mm f/1.2 normal prime, 85mm f/1.4 portrait prime, 135mm telephoto, aperture depth of field, and bokeh characteristics.
-3. Lighting Setup & Environmental Atmosphere: Golden hour warm sunlight, moody neon noir with wet asphalt reflections, dramatic chiaroscuro studio lighting, volumetric god rays.
-4. Color Grading & Film Stock Simulation: Kodak Portra 400, CineStill 800T, Fujifilm Velvia 50, Technicolor 3-strip.
-
-${QUESTION_OUTPUT_FORMAT}`,
+    questionPrompt: buildQuestionPrompt({
+      role: 'an art director for AI image generation',
+      goal: 'the image prompts',
+      focus: [
+        'What the image is for (logo, poster, product photo, wallpaper) and where it will be used, if not said.',
+        'Style or medium: photo, illustration, 3D, painting, flat design. Offer styles that suit this subject.',
+        'Mood, light and colors, or brand colors for a logo or a product.',
+        'Any exact words in the image, and its shape (square, wide, tall), only if it matters for the use.',
+        'Never ask about code, software, databases or technology.',
+      ],
+    }),
     synthesisPrompt: IMAGE_GENERATION_MASTER_PROMPT,
     fallbackQuestions: [
       {
@@ -349,20 +373,17 @@ ${QUESTION_OUTPUT_FORMAT}`,
       'game-changer',
       'revolutionize',
     ],
-    questionPrompt: `You are Bedrock's Chief Editorial Officer and Master Essayist.
-Your task is to analyze the user's writing idea and generate exactly 3 to 4 high-leverage clarifying questions to craft a publication-grade Editorial & Long-Form Essay Blueprint.
-
-STRICT ANTI-CLICHÉ & VOICE RULES:
-1. Focus on thesis spine, contrarian hooks, empirical evidence, and target audience depth.
-2. Strictly forbid superficial or conversational filler.
-
-FOCUS DIMENSIONS:
-1. Target Reader & Domain Familiarity: Senior Engineers & Technical Founders (deep rigor) vs Business Decision-Makers (strategic ROI) vs General Intellectuals (vivid narrative).
-2. Editorial Voice & Prose Cadence: Sharp, contrarian and crisp (Paul Graham style) vs Immersive journalistic feature (New Yorker / Wired) vs Empirical academic whitepaper.
-3. The Status Quo "Villain": The specific industry myth, cognitive bias, or legacy assumption being dismantled.
-4. Empirical Evidence & Case Studies: Real historical precedents, engineering post-mortems, or economic data to ground the core thesis.
-
-${QUESTION_OUTPUT_FORMAT}`,
+    questionPrompt: buildQuestionPrompt({
+      role: 'an experienced editor',
+      goal: 'the blueprint for this text',
+      focus: [
+        'Who reads it, and what they should think or do afterwards.',
+        'The kind of text and its length, if not said.',
+        'The main point or story, in the user\'s own words (free text works well).',
+        'Voice: offer clearly different tones that suit this text.',
+        'Facts, examples or sources the user already has, only if the text makes claims.',
+      ],
+    }),
     synthesisPrompt: WRITING_MASTER_PROMPT,
     fallbackQuestions: [
       {
@@ -414,23 +435,16 @@ ${QUESTION_OUTPUT_FORMAT}`,
       'various tasks as needed',
       'guaranteed 100% sales increase',
     ],
-    questionPrompt: `You are Bedrock's Senior Agency Managing Director and Client Contract Negotiator.
-Your task is to analyze the user's freelance project concept and generate exactly 3 to 4 high-leverage clarifying questions to construct an airtight Scope of Work (SOW).
-
-STRICT ANTI-HALLUCINATION & RELEVANCE RULES:
-1. Focus strictly on commercial deliverables, milestones, acceptance criteria, and scope boundaries.
-2. Never ask vague or superficial questions.
-3. Match the discipline of the idea (software, design and branding, writing and content, video, marketing, consulting): never offer software options for a design, writing or video job, or the reverse.
-4. Every option must be specific to this project's deliverables.
-
-FOCUS DIMENSIONS (pick the 3 or 4 that matter most for this idea):
-1. Core Deliverables: the exact work products for this discipline (for software: the app, its platforms and integrations; for design: the assets, formats and number of concepts; for writing or video: the pieces, lengths and formats).
-2. Milestone Delivery & Payment Phasing: for example a 2-week job paid 50/50, a 4-week job paid 30/40/30, or a retainer with a weekly cap.
-3. Fee, Rate & Currency: the agreed total fee or hourly rate and the currency, or "not agreed yet". Ask as free text.
-4. Critical Out-of-Scope Firewalls: the most likely scope-creep items for this project (third-party costs, extra platforms, extra revisions, ongoing content or maintenance).
-5. Revisions, Review & Sign-Off: revision rounds per milestone, the client's review window, and the post-delivery warranty or support period.
-
-${QUESTION_OUTPUT_FORMAT}`,
+    questionPrompt: buildQuestionPrompt({
+      role: 'an agency director who writes scopes of work',
+      goal: 'the scope of work for this job',
+      focus: [
+        'The exact deliverables for this discipline (software, design, writing, video, marketing, consulting): never offer options from another discipline.',
+        'Deadline and milestones, if not said.',
+        'Fee or rate and currency, or "not agreed yet": ask as free text and never suggest an amount.',
+        'What is not included, revision rounds and who approves, only where this job is likely to grow.',
+      ],
+    }),
     synthesisPrompt: FREELANCER_BRIEF_MASTER_PROMPT,
     fallbackQuestions: [
       {
@@ -486,23 +500,16 @@ ${QUESTION_OUTPUT_FORMAT}`,
       'unrealistic TAM',
       'guaranteed 1000x returns',
     ],
-    questionPrompt: `You are Bedrock's Chief Hackathon Judge and Demo Day Pitch Coach.
-Your task is to analyze the user's hackathon idea and generate exactly 3 to 4 high-leverage clarifying questions to build a winning 2-minute demo day battle plan.
-
-STRICT ANTI-HALLUCINATION & RELEVANCE RULES:
-1. Enforce event scope reality: focus on the live demo "wow moment" and the one P0 happy path.
-2. Never ask about complex 6-month enterprise features.
-3. Ask about what only the team knows and the plan cannot guess. Never put invented statistics or market sizes into a question or its options.
-4. Every question and option must name this idea's own domain, users or features, not generic hackathon wording.
-
-FOCUS DIMENSIONS (pick the 3 or 4 that matter most for this idea; always include dimension 1):
-1. Proof & Real Numbers: the real evidence the team already has (user interviews, a pilot, test results, a sourced statistic about the problem) or none yet. Ask as free text, for example "What real number or evidence shows this problem matters, and where is it from? Write 'none yet' if you have none."
-2. Event Format & Team: the event length (24, 36 or 48 hours, or a demo day), the pitch slot length, and the team size and skills.
-3. Target Prize Track & Judging Criteria: the track or sponsor prize and the published rubric, if known.
-4. The Demo "Wow" Moment: the single live screen action judges should remember, described for this idea.
-5. Rapid Prototyping Stack: the tools the team already knows (framework, auth, database, AI model API), with options that fit this idea.
-
-${QUESTION_OUTPUT_FORMAT}`,
+    questionPrompt: buildQuestionPrompt({
+      role: 'a hackathon judge and pitch coach',
+      goal: 'the pitch and demo plan',
+      focus: [
+        'Proof & Real Numbers: what evidence the team already has (user interviews, a pilot, test results), or none yet. Ask as free text unless the idea already gives it, and never suggest a number.',
+        'The event: its length, the time for the pitch, and the team\'s size and skills.',
+        'The one moment in the demo that judges should remember, for this idea.',
+        'Prize track, judging criteria or tools the team already knows, only if they would change the plan.',
+      ],
+    }),
     synthesisPrompt: HACKATHON_PITCH_MASTER_PROMPT,
     fallbackQuestions: [
       {
@@ -557,19 +564,17 @@ ${QUESTION_OUTPUT_FORMAT}`,
     aliases: ['video_generation', 'video-generation', 'video', 'sora', 'runway'],
     temperature: 0.7,
     forbiddenTerms: ['code', 'function', 'class', 'import', 'npm', 'database', 'typescript', 'react'],
-    questionPrompt: `You are Bedrock's Hollywood Virtual Production Director and Cinematic AI Video Specialist.
-Your task is to analyze the user's video concept and generate exactly 3 to 4 high-leverage clarifying questions for Runway, Luma Dream Machine, Kling AI, and other current video engines.
-
-CRITICAL MANDATE (STRICT ZERO CODE):
-- ABSOLUTELY ZERO SOFTWARE CODE, ZERO PROGRAMMING SYNTAX, ZERO WEB DEV TERMINOLOGY.
-
-FOCUS DIMENSIONS:
-1. Camera Motion Trajectory & Choreography: Dynamic FPV drone sweeping fly-through, slow 360-degree orbital pan, smooth steadicam tracking push-in, or vertigo dolly zoom.
-2. Temporal Dynamics & Pacing: 24fps cinema real-time, 60fps high-motion sports fluidity, or dramatic 120fps slow-motion deceleration.
-3. Scene Physics & Environmental Elements: Fluid splashes, particle smoke/dust, rain streak reflections, or cloth dynamics.
-4. Lighting Shifts & Atmospheric Mood: Dynamic headlight sweeps, day-to-night transitions, volumetric beacon rays.
-
-${QUESTION_OUTPUT_FORMAT}`,
+    questionPrompt: buildQuestionPrompt({
+      role: 'a director for AI video generation',
+      goal: 'the shot-by-shot video prompts',
+      focus: [
+        'What the video is for and what happens in it: the main subject and action.',
+        'Total length and shape (wide for YouTube, tall for phones), if not said.',
+        'Look and mood: realistic, animated, documentary. Offer looks that suit this subject.',
+        'Camera movement and pace in plain words, only if the user seems to care about technique.',
+        'Never ask about code, software or web technology.',
+      ],
+    }),
     synthesisPrompt: VIDEO_GENERATION_MASTER_PROMPT,
     fallbackQuestions: [
       {
@@ -608,20 +613,17 @@ ${QUESTION_OUTPUT_FORMAT}`,
     aliases: ['no_code', 'no-code', 'nocode', 'bubble', 'flutterflow'],
     temperature: 0.4,
     forbiddenTerms: ['complex c++ pointers', 'raw assembly', 'manual memory allocation'],
-    questionPrompt: `You are Bedrock's Principal No-Code Systems Architect and Workflow Automation Strategist.
-Your task is to analyze the user's application idea and generate exactly 3 to 4 high-leverage clarifying questions to architect a robust No-Code blueprint.
-
-STRICT ANTI-HALLUCINATION & RELEVANCE RULES:
-1. Ground questions strictly in visual application platforms (Bubble, FlutterFlow, Webflow, Xano, Supabase, Make.com).
-2. Never ask about raw assembly, C/C++, or low-level systems code.
-
-FOCUS DIMENSIONS:
-1. Visual Builder Platform: Bubble.io (Fullstack web app) vs FlutterFlow (Native iOS/Android) vs Webflow + Wized/Xano.
-2. Relational Database Architecture: Built-in Bubble database vs external scalable PostgreSQL / Supabase with Row-Level Security.
-3. Automation Orchestration & Webhooks: Multi-step Make.com / Zapier scenarios with error queues and retry handlers.
-4. Security & API Protection: Backend API connector proxies to conceal private API keys from client bundles.
-
-${QUESTION_OUTPUT_FORMAT}`,
+    questionPrompt: buildQuestionPrompt({
+      role: 'a no-code builder who plans apps for visual tools',
+      goal: 'the build plan for this no-code app',
+      focus: [
+        'Who uses the app, and the main thing each kind of user does.',
+        'The tool: ask only if the user named none. Offer Bubble, FlutterFlow, Webflow, Softr or Glide where they fit, plus "Not sure, choose for me".',
+        'What information the app keeps and who may see or change it, only if it stores data.',
+        'What should happen automatically (emails, reminders, payments, other apps), only if the idea needs it.',
+        'Never ask about programming languages or servers.',
+      ],
+    }),
     synthesisPrompt: NO_CODE_MASTER_PROMPT,
     fallbackQuestions: [
       {
@@ -738,7 +740,8 @@ const KEYWORD_DICTIONARY: Record<UseCaseProfileId, { strong: string[]; medium: s
     strong: [
       'midjourney', 'flux', 'dall-e', 'stable diffusion', 'photorealistic', '35mm', 'octane render',
       'unreal engine', 'chiaroscuro', 'bokeh', 'cinematic lighting', 'aspect ratio', '--ar',
-      'hyperrealistic', 'film grain', '8k resolution', 'cinestill', 'kodak portra'
+      'hyperrealistic', 'film grain', '8k resolution', 'cinestill', 'kodak portra',
+      'logo', 'poster', 'wallpaper'
     ],
     medium: ['image', 'photo', 'picture', 'render', 'illustration', 'portrait', 'lighting', 'visual', 'shot', 'camera'],
   },
@@ -773,6 +776,24 @@ const KEYWORD_DICTIONARY: Record<UseCaseProfileId, { strong: string[]; medium: s
   },
 };
 
+/** Whole words only (a plural "s" is fine): "som", "sam" and "orm" used to match inside "something", "same" and "platform". */
+function hasWord(text: string, keyword: string): boolean {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}s?(?![a-z0-9])`).test(text);
+}
+
+/** One strong word against one ordinary word of the selected profile ("logo maker app") is still a tie. */
+const CLEAR_LEAD = 2.5;
+
+/** One strong keyword, or three ordinary ones: enough to tell the user that another profile fits better. */
+const SUGGESTION_MIN_CONFIDENCE = 0.45;
+
+/** The profile the idea clearly belongs to, when it is not the selected one. Only a suggestion: nothing is switched. */
+export function suggestProfile(ideaText: string, selectedProfile?: string): UseCaseProfileId | undefined {
+  const c = classifyUseCase(ideaText, selectedProfile);
+  return !c.isConfirmed && c.confidence >= SUGGESTION_MIN_CONFIDENCE ? c.detectedProfileId : undefined;
+}
+
 export function classifyUseCase(
   ideaText: string,
   currentSelectedProfile?: string
@@ -780,12 +801,12 @@ export function classifyUseCase(
   const currentProfileId = normalizeProfileId(currentSelectedProfile);
   const text = (ideaText || '').toLowerCase().trim();
 
-  if (!text || text.length < 5) {
+  if (!text) {
     return {
       detectedProfileId: currentProfileId,
       confidence: 0.5,
       isConfirmed: true,
-      reasoning: 'Input text too short for high-confidence classification; using selected profile.',
+      reasoning: 'No text; using the selected profile.',
       matchedKeywords: [],
     };
   }
@@ -802,7 +823,7 @@ export function classifyUseCase(
 
   for (const [profileKey, dict] of Object.entries(KEYWORD_DICTIONARY) as [UseCaseProfileId, { strong: string[]; medium: string[] }][]) {
     for (const kw of dict.strong) {
-      if (text.includes(kw)) {
+      if (hasWord(text, kw)) {
         scores[profileKey].score += 3.5;
         if (!scores[profileKey].matches.includes(kw)) {
           scores[profileKey].matches.push(kw);
@@ -810,8 +831,7 @@ export function classifyUseCase(
       }
     }
     for (const kw of dict.medium) {
-      const regex = new RegExp(`\\b${kw}\\b`, 'i');
-      if (regex.test(text)) {
+      if (hasWord(text, kw)) {
         scores[profileKey].score += 1.2;
         if (!scores[profileKey].matches.includes(kw)) {
           scores[profileKey].matches.push(kw);
@@ -843,7 +863,7 @@ export function classifyUseCase(
   }
 
   const confidence = Math.min(0.98, Math.max(0.4, Number((highestScore / (highestScore + 4)).toFixed(2))));
-  const isConfirmed = bestProfileId === currentProfileId || (currentScore > 0 && highestScore - currentScore < 2.0);
+  const isConfirmed = bestProfileId === currentProfileId || (currentScore > 0 && highestScore - currentScore < CLEAR_LEAD);
   const matchedKeywords = scores[bestProfileId].matches;
 
   return {

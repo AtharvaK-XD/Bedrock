@@ -23,6 +23,7 @@ import { buildSynthesisSystemPrompt, FINAL_INTEGRITY_CHECK } from '../_lib/aiPro
 import { getUseCaseProfile, validatePromptAgainstForbiddenTerms } from '../_lib/useCaseProfiles.js';
 import { validateSynthesisOutput, buildRepairMessage, sanitizePromptOutput } from '../_lib/validation.js';
 import { getGroundedFacts } from '../_lib/ragGrounding.js';
+import { rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
 
 /** A repair retry is only worth starting if this much of the request budget is left. */
 const REPAIR_MIN_REMAINING_MS = 15_000;
@@ -116,6 +117,24 @@ function findInputLimitError(
   return null;
 }
 
+/**
+ * The clarification part of the user message. Questions the user skipped are listed as open, so the model decides them
+ * and says so under "Assumptions"; before, they were left out (or sent as "question: " with nothing behind it).
+ */
+function describeAnswers(answers: SynthesisAnswer[], questions: SynthesisQuestion[]): string {
+  const textOf = (a: SynthesisAnswer) => (Array.isArray(a.value) ? a.value.filter((v) => v.trim()).join(', ') : a.value.trim());
+  const given = answers.filter((a) => textOf(a));
+  const open = [
+    ...questions.filter((q) => q.questionText && !given.some((a) => a.questionId === q.id)).map((q) => q.questionText),
+    ...answers.filter((a) => !textOf(a) && !questions.some((q) => q.id === a.questionId)).map((a) => a.questionId),
+  ];
+  const lines = given.map((a) => `- ${questions.find((q) => q.id === a.questionId)?.questionText || a.questionId}: ${textOf(a)}`);
+  return (
+    (lines.length > 0 ? `\n\nUser Answers to Clarifications:\n${lines.join('\n')}` : '') +
+    (open.length > 0 ? `\n\nQuestions The User Left Open (decide these and list each under Assumptions):\n${open.map((q) => `- ${q}`).join('\n')}` : '')
+  );
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -150,6 +169,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ error: limitError });
   }
 
+  // Calling this route directly must not get around the check of the question step: no AI call and no quota for "hii"
+  if (rejectedIdea(rawIdea, { route: 'ai/synthesize', requestId, startTime })) return sendNeedsDetailError(res);
+
   // Server-side usage quota (per user, or per client IP for anonymous callers); fails closed
   const quota = await reserveQuota({ bucket: 'generation', endpoint: 'ai/synthesize', user, ip });
   if (!quota.allowed) return sendQuotaDenied(res, quota);
@@ -161,14 +183,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const profile = getUseCaseProfile(targetType);
 
   // Construct structured clarification summary
-  let clarificationContext = '';
-  if (answers.length > 0) {
-    clarificationContext = '\n\nUser Answers to Clarifications:\n' + answers.map(a => {
-      const q = questions.find(item => item.id === a.questionId);
-      const valStr = Array.isArray(a.value) ? a.value.join(', ') : a.value;
-      return `- ${q ? q.questionText : a.questionId}: ${valStr}`;
-    }).join('\n');
-  }
+  const clarificationContext = describeAnswers(answers, questions);
 
   const ragFacts = getGroundedFacts(rawIdea, targetType);
   const ragSection = ragFacts.groundedFactsBlock ? `\n\n${ragFacts.groundedFactsBlock}` : '';
