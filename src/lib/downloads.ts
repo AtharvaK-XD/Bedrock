@@ -9,5 +9,13 @@ export const WINDOWS_DOWNLOAD_URL = `${RELEASES_REPO}/releases/latest/download/B
 /** The Mac build is published on its own release, tagged with the app version plus "-mac". */
 export const MAC_DOWNLOAD_URL = `${RELEASES_REPO}/releases/download/v${version}-mac/Bedrock-Mac.dmg`;
 
+/**
+ * The Android app is published in the same repository, tagged mobile-v1.2.0 and never as the latest release. The
+ * download page asks GitHub for the newest one; this version is its fallback.
+ */
+export const MOBILE_REPO = 'Bedrockxai/Bedrock';
+export const MOBILE_VERSION = '1.1.0';
+export const mobileDownloadUrl = (v: string) => `https://github.com/${MOBILE_REPO}/releases/download/mobile-v${v}/Bedrock-Mobile.apk`;
+
 export const SOURCE_REPO_URL = RELEASES_REPO;
 export const APP_VERSION = version;
