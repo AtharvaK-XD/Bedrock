@@ -102,7 +102,7 @@ describe.skipIf(!PGlite)('payment statement (completePaidOrder) on the real sche
     expect(days((await account('u11')).plan_expires_at)).toBe(PLAN_PERIOD_DAYS); // the no-end Pro plan is gone after this
   });
 
-  it('KNOWN GAP: without the right to change plan_expires_at, an expired customer who renews is charged and stays expired', async () => {
+  it('without the right to change plan_expires_at the payment statement fails and the order stays open for a retry', async () => {
     const past = new Date(Date.now() - 3 * DAY).toISOString();
     await asOwner(async () => {
       await user('u12', 'pro', past); await order('o12', 'u12');
@@ -111,10 +111,12 @@ describe.skipIf(!PGlite)('payment statement (completePaidOrder) on the real sche
     let result: any;
     try { result = await pay('o12', 'u12'); } catch (e) { result = e; }
     await asOwner(() => runSql(db, readDbFile('roles.sql')));
-    // Today: 'paid' without any time. When Backend removes the fallback (db/PAGING.md, billing_ready) this must become an
-    // error and the order must stay 'created', so that Razorpay's retry can complete it.
-    expect(result.kind).toBe('paid');
+    // Until CHG-0184 this answered 'paid' without giving any time. Now nothing changes, so Razorpay's retry can complete it.
+    expect(result.code).toBe('42501');
     expect(new Date((await account('u12')).plan_expires_at).toISOString()).toBe(past);
+    expect(await rows(db, `SELECT status, payment_id FROM "PaymentRecord" WHERE id = 'o12'`)).toEqual([{ status: 'created', payment_id: null }]);
+    expect((await pay('o12', 'u12')).kind).toBe('paid'); // the retry, after roles.sql was applied again
+    expect(days((await account('u12')).plan_expires_at)).toBe(PLAN_PERIOD_DAYS);
   });
 
   it('refuses: another account\'s order, an under-priced order, an order of an erased account', async () => {

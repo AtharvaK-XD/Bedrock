@@ -17,7 +17,7 @@ export const WARN = {
 };
 
 const exists = async (sql, name) => (await sql.query(`SELECT to_regclass($1) IS NOT NULL AS ok`, [`public."${name}"`]))[0].ok;
-const short = (id) => (id.length > 12 ? `${id.slice(0, 5)}...${id.slice(-4)}` : `${id.slice(0, 3)}...`);
+export const short = (id) => (id.length > 12 ? `${id.slice(0, 5)}...${id.slice(-4)}` : `${id.slice(0, 3)}...`);
 
 export async function collectStats(sql) {
   const out = { databaseBytes: 0, tables: [], last24h: {}, overdue: {}, oldestDays: {}, topUsers: [], warnings: [], missing: [] };
