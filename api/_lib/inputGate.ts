@@ -22,9 +22,10 @@ function fold(text: string): string {
   return text
     .normalize('NFKC')
     .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '')
+    .replace(/(?!\s)\p{Cc}/gu, '') // control characters, not line breaks
     .toLowerCase()
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/(?=\p{M})\p{Script=Inherited}|[\u0483-\u0489]/gu, '') // accents, strokes and circles on any letter
     .normalize('NFC')
     .replace(/[\u0131\u0261\u026a\u029c\u0370-\u04ff]/g, (letter) => LOOKALIKES[letter] ?? letter);
 }
@@ -41,16 +42,16 @@ const GREETINGS = phraseSet([
   'hi', 'hello', 'hey', 'heya', 'hiya', 'yo', 'sup', 'wassup', "what's up", 'howdy', 'greetings', 'good morning',
   'good afternoon', 'good evening', 'good night', 'how are you', 'how are you doing', 'how are u', 'how r u', "how's it going",
   'nice to meet you', 'thanks', 'thank you', 'thx', 'ty', 'bye', 'goodbye', 'ok', 'okay', 'k', 'yes', 'yep', 'no', 'nope',
-  'lol', 'lmao', 'ha', 'haha', 'hehe', 'hmm', 'idk',
+  'lol', 'lmao', 'ha', 'haha', 'hehe', 'hmm', 'idk', 'hlo', 'hy', 'hru', 'wyd', 'hw r u', 'how r you', 'gud morning', 'gud night',
   // Other languages
-  'namaste', 'namaskar', 'kaise ho', 'kya haal hai', 'kem cho', 'नमस्ते', 'नमस्कार', 'हाय', 'हेलो', 'हैलो', 'कैसे हो',
+  'namaste', 'namaskar', 'ram ram', 'sat sri akal', 'kaise ho', 'kaise ho aap', 'aap kaise ho', 'kya kar rahe ho', 'kya haal hai', 'kem cho', 'नमस्ते', 'नमस्कार', 'हाय', 'हेलो', 'हैलो', 'कैसे हो',
   'hola', 'buenos dias', 'como estas', 'olá', 'bonjour', 'salut', 'hallo', 'guten tag', 'guten morgen', 'ciao', 'merhaba',
   'salam', 'salaam', 'assalamualaikum', 'assalamu alaikum', 'سلام', 'مرحبا', 'السلام عليكم',
   'привет', 'здравствуйте', '你好', '您好', 'こんにちは', '안녕', '안녕하세요',
 ]);
 
 /** Said together with a greeting ("hey bro"). On their own they are not refused. */
-const ADDRESSEES = phraseSet(['there', 'all', 'everyone', 'guys', 'friend', 'bro', 'buddy', 'dude', 'mate', 'sir', 'bhai', 'yaar', 'ji', 'team', 'bedrock']);
+const ADDRESSEES = phraseSet(['there', 'all', 'everyone', 'guys', 'friend', 'bro', 'buddy', 'dude', 'mate', 'sir', 'bhai', 'bhaiya', 'didi', 'yaar', 'ji', 'team', 'bedrock']);
 
 const TEST_WORDS = phraseSet(['test', 'testing', 'tests', 'тест', 'abc', 'abcd', 'foo', 'foo bar', 'foobar', 'blah', 'bla', 'asd', 'qwe', 'zxc']);
 

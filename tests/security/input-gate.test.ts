@@ -16,7 +16,7 @@ describe('input gate: junk is refused', () => {
   it.each([
     'hi', 'hii', 'hiiiiiiii', 'HII', 'Hii!!!', 'hii 👋', '👋🏽 hii ❤️', 'hii hii hii', 'hihihi', 'h i i', 'h.i.i', 'h-i-i', 'hi 123',
     'hello', 'helloooo', 'hey there', 'hey bro', 'hello bedrock', 'good morning', 'how are you?', "what's up", 'ok', 'thanks!', 'lol', 'hahaha',
-    'hello there, how are you doing', 'namaste', 'नमस्ते', 'kaise ho bhai', 'hola', '¡Hola!', 'olá', 'مرحبا', 'السلام عليكم', 'привет', '你好', '안녕하세요',
+    'hello there, how are you doing', 'namaste', 'नमस्ते', 'kaise ho bhai', 'hii bhaiya', 'hlo', 'hii hw r u', 'ram ram', 'hola', '¡Hola!', 'olá', 'مرحبا', 'السلام عليكم', 'привет', '你好', '안녕하세요',
   ])('greeting: %s', (text) => expect(reasonOf(text)).toBe('greeting'));
 
   it.each(['test', 'TEST', 'testing', 'testing 123', 'test test', 'testtest', 't e s t', 'abc123', 'foo bar', 'blah blah blah', 'asd'])(
@@ -38,6 +38,9 @@ describe('input gate: tricks do not get junk through', () => {
     ['soft hyphen', 'h\u00adii'],
     ['direction override', '\u202ehii\u202c'],
     ['hidden tag characters', 'hii\u{E0061}\u{E0062}'],
+    ['control character', 'h\u0001ii'],
+    ['circles around letters', 'h\u20ddi\u20dd'],
+    ['Cyrillic number sign', 'h\u0489i\u0489'],
     ['Hangul filler', 'hii\u3164'],
     ['Cyrillic look-alikes', 'h\u0456\u0456'],
     ['capital Cyrillic look-alikes', '\u041d\u0406'],
@@ -56,7 +59,7 @@ describe('input gate: real ideas pass', () => {
   it.each([
     'chess', 'todo app', 'logo for my cafe', 'build me an app', 'portfolio website', 'crm', 'CRM', 'DDD', 'api', 'GDPR', 'html css', 'C++', 'C#', '3D', 'k8s', 'web3', 'IoT',
     'hii can you make me a todo app', 'Hi, I need a website for my bakery', 'ok so an app for dog walking', 'thanks for the logo, now a banner',
-    'a chatbot that says hi to customers', 'hi-fi music player', 'hi-fi', 'yo-yo', 'yo-yo shop', 'hello kitty', 'hello world app in rust', 'good morning app',
+    'a chatbot that says hi to customers', 'hi-fi music player', 'hi-fi', 'yo-yo', 'yo-yo shop', 'ram upgrade guide', 'sir', 'hello kitty', 'hello world app in rust', 'good morning app',
   ])('%s', (text) => expect(reasonOf(text)).toBe('passes'));
 
   it.each([
