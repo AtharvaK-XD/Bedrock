@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Plus, Check, Lock } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { IdeaPayload } from '../../lib/mockApi';
+import { GENERATOR_TARGET_OPTIONS } from '../../lib/api';
 import { usePromptQuota } from '../../lib/usePromptQuota';
 import { useUserProfile } from '../../lib/useUserProfile';
 import { isModelAllowedForTier, getModelRequiredTier } from '../../lib/subscriptionTiers';
@@ -24,14 +25,7 @@ interface RichInputProps {
   onTargetTypeChange: (type: IdeaPayload['targetType']) => void;
 }
 
-const targetOptions: { id: IdeaPayload['targetType']; label: string; tag: string }[] = [
-  { id: 'coding_agent', label: 'Coding Agent', tag: 'DEV' },
-  { id: 'image_generation', label: 'Image Generation', tag: 'IMG' },
-  { id: 'video_generation', label: 'Video Generation', tag: 'VIDEO' },
-  { id: 'freelancer_brief', label: 'Freelancer', tag: 'BRIEF' },
-  { id: 'hackathon_pitch', label: 'Hackathon', tag: 'PITCH' },
-  { id: 'no_code', label: 'No-Code', tag: 'NOCODE' },
-];
+const targetOptions = GENERATOR_TARGET_OPTIONS;
 
 export interface AgentModel {
   id: string;
@@ -309,7 +303,6 @@ export function RichInput({
     isFreeTier,
     isWeeklyLimitReached,
     isLimitReached,
-    recordPromptUsage,
   } = usePromptQuota();
 
   const [showQuotaModal, setShowQuotaModal] = useState(false);
@@ -348,12 +341,6 @@ export function RichInput({
         }
 
         if (isLimitReached) {
-          setShowQuotaModal(true);
-          return;
-        }
-
-        const allowed = recordPromptUsage(1);
-        if (!allowed) {
           setShowQuotaModal(true);
           return;
         }
