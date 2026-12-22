@@ -75,6 +75,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const isV2 = body.responseVersion === 2;
   const force = body.force === true;
+  // db/stats.mjs counts exactly the ".forced" name: how often people overrule the AI's "this is not a request"
+  const nodeOrigin = force ? 'Wizard.generateQuestions.forced' : 'Wizard.generateQuestions';
   const profile = getUseCaseProfile(targetType);
   const sendNeedsDetail = (reason: NeedsDetailReason) =>
     isV2 ? res.status(200).json(needsDetailAnswer(reason, profile.id)) : sendNeedsDetailError(res);
@@ -150,7 +152,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // Recorded after the answer: the response never waits on a database write
       afterResponse(recordExecutionTrace({
         userId: user.id,
-        nodeOrigin: 'Wizard.generateQuestions',
+        nodeOrigin,
         modelTarget: model,
         tokensUsed: tokensForTrace(usage, 400),
         latencyMs: Date.now() - startTime,
@@ -167,7 +169,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // Refund only when no provider answered. An answer that was paid for but unusable (cut off, rejected) keeps
       // its unit: otherwise repeating such a request would run paid model calls for free.
       if (!answeredBy) await releaseQuota(quota);
-      afterResponse(recordAiFailureTrace({ userId: user?.id, nodeOrigin: 'Wizard.generateQuestions', err, latencyMs: Date.now() - startTime, model: answeredBy }));
+      afterResponse(recordAiFailureTrace({ userId: user?.id, nodeOrigin, err, latencyMs: Date.now() - startTime, model: answeredBy }));
       console.error('[GenerateQuestions] Error:', err?.code || err?.message || 'unknown');
     }
     logAiRequest({ route: 'ai/generate-questions', requestId, outcome: aborted ? 'aborted' : 'fallback', latencyMs: Date.now() - startTime, code: err?.code });
