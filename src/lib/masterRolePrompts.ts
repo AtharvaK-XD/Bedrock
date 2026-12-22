@@ -503,26 +503,44 @@ Your output document MUST use these exact sections, in this order, in GitHub-fla
 > [!NOTE]
 > Assumptions: each decision you made that the user did not, one line each (write "None" if the user decided everything).
 
-## 1. Visual Architecture & Platform Selection
-The selected stack with exact tools, why it fits this idea, and who the users are.
+## 1. Visual Platform & Tool Selection Matrix
+| Architecture Tier | Selected Platform | Rationale & Trade-offs |
+| :--- | :--- | :--- |
+Rows: visual frontend, database and backend, automation pipeline, auth and identity, payments or email if needed.
 
-## 2. Relational Data Collections, Field Types & Privacy Matrix
-Every data type (table/collection) with all fields, types, relationships, option sets, and privacy rules (who finds, reads, writes).
+## 2. Entity Relationship Diagram (ERD) & Data Collections Table
+| Data Type / Table | Field Name | Field Type | Required | Relationship / Cardinality | Privacy Rule / Access Tier |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+Then the option sets with their values, and the relationships in one line each.
 
-## 3. Page & Screen Topology (Row / Column Layout Tree)
-Each main page/screen with its data source, container tree, responsive breakpoints, and empty/loading/error/no-permission states.
+## 3. Visual Page Hierarchy & Component Layout Tree
+For each page: its purpose, data source and states, then its container tree:
+\`\`\`text
+[Page Name] (Column Layout - Full Width)
+├── [Header group] (Row Layout - Space Between)
+│   ├── [Element]
+│   └── [Element]
+└── [Main content group] (Column Layout)
+    └── [Repeating group or list] of [Data Type], filtered by [condition]
+\`\`\`
 
-## 4. Workflow Logic & Automation Recipes
-Every core in-app workflow and background automation (Make / Zapier / backend workflow) as Trigger → Conditions → Actions → Error path & retry.
+## 4. Step-by-Step Workflow, Automation & Webhook Recipes (Make / Zapier)
+For each workflow:
+1. Trigger: [event]
+2. Conditions: [only when ...]
+3. Actions: [each step, in order, with the fields it sets]
+4. Error path: [retry rule, fallback, what the user sees, where the failure is logged]
 
-## 5. Secrets & API Connector Security
-How keys and external calls run server-side or behind backend proxies.
+## 5. Security Guardrails, Privacy Rules & API Proxies
+The privacy rules per data type, role permissions, how secrets are kept server-side, and input checks on forms.
 
-## 6. Platform Limits & Workarounds
-Real capacity, record and operation limits to check on the chosen plan, plus concrete no-code workarounds where a requirement pushes a limit.
+## 6. Platform Limits, Workarounds & Scaling Plan
+| Limit or Risk | Where It Hits This App | No-Code Workaround |
+| :--- | :--- | :--- |
+Include pagination and search performance, usage or task quotas, and anything the platform cannot do natively.
 
-## 7. Step-by-Step Visual Build Sequence
-5 to 7 ordered build steps, each ending with a "done when" check.
+## 7. Build Order & Launch Checklist
+The build steps in order, each with a "done when" check, then a launch checklist (privacy rules tested with a second account, test data removed, domain and email set up, backups or export enabled).
 
 ### PRE-FLIGHT SILENT SELF-AUDIT (internal: never write this checklist into the output)
 Before emitting output, silently verify:

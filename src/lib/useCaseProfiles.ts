@@ -146,8 +146,8 @@ export interface QuestionReply {
 
 /** Longest answer that is searched for JSON. Real answers are a few thousand characters. */
 const MAX_REPLY_CHARS = 20_000;
-/** Each unclosed bracket costs a read to the end, so an answer full of them is given up early. */
-const MAX_UNCLOSED = 50;
+/** Each bracket that never closes or holds no JSON can cost a read to the end, so an answer full of them is given up early. */
+const MAX_FAILED_STARTS = 50;
 
 /** End of the object or list that starts at `start` (brackets inside strings do not count), or -1 when it never ends. */
 function jsonEnd(text: string, start: number): number {
@@ -170,22 +170,23 @@ const isReply = (v: unknown): v is Record<string, unknown> => isObject(v) && ('i
 
 /**
  * The first usable answer in the model's text: the reply object, also inside a list or between notes, or a plain list
- * of questions (the older format).
+ * of questions (the older format). Models add remarks, brackets or a second copy although the prompt forbids it.
  */
 function readReply(answer: string): Record<string, unknown> {
   const text = answer.slice(0, MAX_REPLY_CHARS);
-  let unclosed = 0;
-  for (let i = 0; i < text.length && unclosed < MAX_UNCLOSED; i++) {
+  let failed = 0;
+  for (let i = 0; i < text.length && failed < MAX_FAILED_STARTS; i++) {
     if (text[i] !== '{' && text[i] !== '[') continue;
     const end = jsonEnd(text, i);
     if (end < 0) {
-      unclosed++;
+      failed++;
       continue;
     }
     let value: unknown;
     try {
       value = JSON.parse(text.slice(i, end));
     } catch {
+      failed++;
       continue;
     }
     if (isReply(value)) return value;
@@ -196,6 +197,7 @@ function readReply(answer: string): Record<string, unknown> {
     }
     i = end - 1;
   }
+  // Without the answer's text: it can repeat the user's idea, and callers log errors
   throw Object.assign(new Error('The answer holds no usable JSON'), { code: 'QUESTIONS_UNREADABLE' });
 }
 
