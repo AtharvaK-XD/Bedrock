@@ -343,10 +343,17 @@ describe('helpers', () => {
     }
   });
 
-  it('stays fast on an answer full of open brackets', () => {
+  it.each([
+    ['open brackets', '['.repeat(200_000)],
+    ['closed brackets around text that is not JSON', `${'['.repeat(9_999)}x${']'.repeat(10_000)}`],
+  ])('stays fast on an answer full of %s', (_name, answer) => {
     const started = Date.now();
-    expect(() => parseQuestionReply('['.repeat(200_000))).toThrow('no usable JSON');
+    expect(() => parseQuestionReply(answer)).toThrow('no usable JSON');
     expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('still finds the answer after a few notes in brackets', () => {
+    expect(parseQuestionReply(`${'[note] '.repeat(20)}{"intent":"request","clarity":"partial","questions":[]}`).clarity).toBe('partial');
   });
 
   it('every question prompt asks for English when the language of the idea is not certain', () => {
