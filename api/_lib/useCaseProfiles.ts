@@ -68,9 +68,10 @@ const QUESTION_TYPE_ALIASES: Record<string, QuestionKind> = {
 };
 
 const MAX_QUESTIONS = 6;
-const MAX_OPTIONS = 8;
-const MAX_QUESTION_CHARS = 500;
-const MAX_OPTION_CHARS = 200;
+// Enough for a real question, too little to carry a full answer: the question step must not work as a free chatbot
+const MAX_OPTIONS = 5;
+const MAX_QUESTION_CHARS = 250;
+const MAX_OPTION_CHARS = 100;
 
 function questionKind(value: unknown): QuestionKind | null {
   if (typeof value !== 'string') return null;
@@ -143,40 +144,77 @@ export interface QuestionReply {
   questions: QuestionOutput[];
 }
 
-/** The JSON value in a model answer: the whole text, or the first object / list inside surrounding text. */
-function readJson(text: string): unknown {
-  const t = text.trim();
-  try {
-    return JSON.parse(t);
-  } catch {
-    const list = t.indexOf('[');
-    const object = t.indexOf('{');
-    const isList = list >= 0 && (object < 0 || list < object);
-    const start = isList ? list : object;
-    try {
-      return JSON.parse(t.slice(Math.max(start, 0), t.lastIndexOf(isList ? ']' : '}') + 1));
-    } catch {
-      // Not the JSON error itself: it quotes the answer, which can repeat the user's idea, and callers log errors
-      throw Object.assign(new Error('The answer holds no usable JSON'), { code: 'QUESTIONS_UNREADABLE' });
-    }
+/** Longest answer that is searched for JSON. Real answers are a few thousand characters. */
+const MAX_REPLY_CHARS = 20_000;
+/** Each unclosed bracket costs a read to the end, so an answer full of them is given up early. */
+const MAX_UNCLOSED = 50;
+
+/** End of the object or list that starts at `start` (brackets inside strings do not count), or -1 when it never ends. */
+function jsonEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{' || c === '[') depth++;
+    else if ((c === '}' || c === ']') && --depth === 0) return i + 1;
   }
+  return -1;
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const isReply = (v: unknown): v is Record<string, unknown> => isObject(v) && ('intent' in v || 'questions' in v);
+
 /**
- * Reads the model's answer without trusting it: the user's text may have steered it. Only the exact known values count.
- * Anything else is a vague request, so a real idea is never refused by mistake, and "clear" without a list of questions
- * is not believed either. A plain list (the older format, which models still fall back to) is a vague request too.
- * Throws when there is no JSON at all.
+ * The first usable answer in the model's text: the reply object, also inside a list or between notes, or a plain list
+ * of questions (the older format). Models add remarks, brackets or a second copy although the prompt forbids it.
+ */
+function readReply(answer: string): Record<string, unknown> {
+  const text = answer.slice(0, MAX_REPLY_CHARS);
+  let unclosed = 0;
+  for (let i = 0; i < text.length && unclosed < MAX_UNCLOSED; i++) {
+    if (text[i] !== '{' && text[i] !== '[') continue;
+    const end = jsonEnd(text, i);
+    if (end < 0) {
+      unclosed++;
+      continue;
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(text.slice(i, end));
+    } catch {
+      continue;
+    }
+    if (isReply(value)) return value;
+    if (Array.isArray(value)) {
+      const reply = value.find(isReply);
+      if (reply) return reply;
+      if (value.some(isObject)) return { questions: value };
+    }
+    i = end - 1;
+  }
+  // Without the answer's text: it can repeat the user's idea, and callers log errors
+  throw Object.assign(new Error('The answer holds no usable JSON'), { code: 'QUESTIONS_UNREADABLE' });
+}
+
+const lower = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+
+/**
+ * Reads the model's answer without trusting it: the user's text may have steered it. Only the known values count, in
+ * any capitals, and "not a request" also with spaces or hyphens. Anything else is a vague request, so a real idea is
+ * never refused by mistake, and "clear" without a list of questions is not believed either.
+ * Throws when there is no usable JSON.
  */
 export function parseQuestionReply(text: string): QuestionReply {
-  const raw = readJson(text);
-  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const questions = normalizeQuestions(raw);
-  const known = Array.isArray(obj.questions) && (obj.clarity === 'partial' || obj.clarity === 'clear');
+  const reply = readReply(text);
+  const clarity = lower(reply.clarity);
   return {
-    intent: obj.intent === 'not_a_request' ? 'not_a_request' : 'request',
-    clarity: known ? (obj.clarity as 'partial' | 'clear') : 'vague',
-    questions,
+    intent: /^not[\s_-]*a[\s_-]*request$/.test(lower(reply.intent)) ? 'not_a_request' : 'request',
+    clarity: Array.isArray(reply.questions) && (clarity === 'partial' || clarity === 'clear') ? clarity : 'vague',
+    questions: normalizeQuestions(reply),
   };
 }
 
@@ -875,6 +913,32 @@ export function classifyUseCase(
       : `Detected strong signals for ${USE_CASE_PROFILES[bestProfileId].name} (${matchedKeywords.slice(0, 3).join(', ')}).`,
     matchedKeywords,
   };
+}
+
+/** Built-in questions that fit any idea. */
+export const NEUTRAL_QUESTIONS: QuestionOutput[] = [
+  { id: 'what', questionText: 'What do you want to make?', questionType: 'free_text' },
+  {
+    id: 'who',
+    questionText: 'Who is it for?',
+    questionType: 'single_select',
+    options: ['Just me', 'Friends or family', 'My team or company', 'Customers or the public', 'Not sure, choose for me'],
+  },
+  { id: 'must_have', questionText: 'What must it do or contain?', questionType: 'free_text' },
+];
+
+/** Their built-in questions only make sense inside the field (frameworks, prize tracks, payment terms). */
+const SPECIALISED_FALLBACK: UseCaseProfileId[] = ['coding-agent', 'no-code', 'freelance-brief', 'pitch'];
+
+/**
+ * The questions shown when the AI fails or its answer is unusable. Nobody judged the text then, so "how was your
+ * weekend" must not get framework questions: a specialised profile needs at least one word that points to it.
+ */
+export function fallbackQuestionsFor(ideaText: string, profile: UseCaseProfile): QuestionOutput[] {
+  if (!SPECIALISED_FALLBACK.includes(profile.id)) return profile.fallbackQuestions;
+  const { strong, medium } = KEYWORD_DICTIONARY[profile.id];
+  const text = ideaText.toLowerCase();
+  return [...strong, ...medium].some((keyword) => hasWord(text, keyword)) ? profile.fallbackQuestions : NEUTRAL_QUESTIONS;
 }
 
 export function validatePromptAgainstForbiddenTerms(

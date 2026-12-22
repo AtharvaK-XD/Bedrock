@@ -17,7 +17,7 @@ import {
   afterResponse,
 } from '../_lib/aiHttp.js';
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
-import { getUseCaseProfile, suggestProfile, parseQuestionReply, type QuestionReply } from '../_lib/useCaseProfiles.js';
+import { fallbackQuestionsFor, getUseCaseProfile, suggestProfile, parseQuestionReply, type QuestionReply } from '../_lib/useCaseProfiles.js';
 import { ALWAYS_ASK_RULE, FORCED_REQUEST_RULE } from '../_lib/questionPrompts.js';
 import { checkQuestionQuality } from '../_lib/validation.js';
 import { needsDetailAnswer, rejectedIdea, sendNeedsDetailError, type NeedsDetailReason } from '../_lib/ideaGate.js';
@@ -145,7 +145,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       throw Object.assign(new Error(`Questions failed the quality check (${problems.length} problems)`), { code: 'QUESTIONS_UNUSABLE' });
     }
     if (!isV2 && questions.length < OLD_CLIENT_MIN_QUESTIONS) {
-      questions = [...questions, ...profile.fallbackQuestions].slice(0, OLD_CLIENT_MIN_QUESTIONS);
+      questions = [...questions, ...fallbackQuestionsFor(ideaText, profile)].slice(0, OLD_CLIENT_MIN_QUESTIONS);
     }
 
     if (user?.id) {
@@ -173,6 +173,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       console.error('[GenerateQuestions] Error:', err?.code || err?.message || 'unknown');
     }
     logAiRequest({ route: 'ai/generate-questions', requestId, outcome: aborted ? 'aborted' : 'fallback', latencyMs: Date.now() - startTime, code: err?.code });
-    return sendQuestions('vague', profile.fallbackQuestions);
+    return sendQuestions('vague', fallbackQuestionsFor(ideaText, profile));
   }
 }

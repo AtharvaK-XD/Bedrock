@@ -46,7 +46,7 @@ STEP 2. CLARITY: how much do you already know?
 - "clear": purpose, main features or content, and limits are all given. Ask 0 or 1 question.
 
 STEP 3. QUESTIONS:
-1. Write in the language of the idea, and use the user's own words and domain. Questions about dog walking are about walkers, owners and dogs.
+1. Write in the language of the idea. If it is a single word, a name, or its language is not certain ("chess", "yoga", "pizza"), write in English. Use the user's own words and domain. Questions about dog walking are about walkers, owners and dogs.
 2. Never ask what the user already said.
 3. Keep a question only if different answers would lead to a different final prompt.
 4. Purpose, users and the main result come first. Ask about technology, tools or technique only where the choice matters for this idea.
