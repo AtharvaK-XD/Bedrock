@@ -159,6 +159,7 @@ async function handleVerify(req: VercelRequest, res: VercelResponse) {
   } catch (err: any) {
     if (err?.code === PG_UNIQUE_VIOLATION) {
       // The payment id is already stored on another order (payment_id is unique)
+      billingAlert('PAYMENT_NOT_APPLIED', { source: 'verify', reason: 'payment_on_other_order', orderId, paymentId, userId: user.id });
       return billingError(res, 409, 'PAYMENT_ALREADY_USED', 'Payment already used');
     }
     console.error('[Billing] Verify payment error:', err?.code || err?.message || err);
@@ -195,6 +196,8 @@ async function handleVerify(req: VercelRequest, res: VercelResponse) {
       billingAlert('PAYMENT_NOT_APPLIED', { source: 'verify', reason: 'amount_mismatch', orderId, paymentId, userId: user.id });
       return billingError(res, 409, 'ORDER_AMOUNT_MISMATCH', 'Order does not match the plan price', 'This order was created for a different price, so it cannot unlock a plan. If you were charged, please contact support.');
     case 'paid_by_other_payment':
+      // Two payments for one order: the second one bought nothing
+      billingAlert('PAYMENT_NOT_APPLIED', { source: 'verify', reason: 'paid_by_other_payment', orderId, paymentId, userId: user.id });
       return billingError(res, 409, 'ORDER_ALREADY_PAID', 'Order already paid', 'This order was already paid with another payment. If you were charged twice, please contact support.');
     case 'paid': {
       await logSecurityEvent({
@@ -203,7 +206,7 @@ async function handleVerify(req: VercelRequest, res: VercelResponse) {
         severity: 'INFO',
         message: `Order ${orderId} (${outcome.orderTier}) paid with ${paymentId}; account plan: ${outcome.accountTier}`,
       });
-
+      await reportPaymentReview(outcome, 'verify', orderId, paymentId);
       sendReceipt(outcome, { email: user.email, name: user.name }, orderId, paymentId);
       break;
     }
@@ -221,6 +224,30 @@ async function handleVerify(req: VercelRequest, res: VercelResponse) {
     planExpiresAt: outcome.planExpiresAt,
     order_id: orderId,
     payment_id: paymentId,
+  });
+}
+
+/**
+ * A captured payment that added nothing to the account, or that put an end date on a plan that had none, is recorded
+ * for a human to decide (refund, extend or leave). Nothing is refunded or changed here. Whichever of the browser and
+ * the webhook applies the payment reports it, so it is reported once.
+ */
+async function reportPaymentReview(outcome: Extract<OrderCompletion, { kind: 'paid' }>, source: 'verify' | 'webhook', orderId: string, paymentId: string) {
+  if (!outcome.review) return;
+  billingAlert(outcome.review === 'NO_END_DATE_PLAN_REPLACED' ? 'NO_END_DATE_PLAN_REPLACED' : 'PAID_WITHOUT_BENEFIT', {
+    source,
+    reason: outcome.review,
+    orderId,
+    paymentId,
+    userId: outcome.userId,
+    orderTier: outcome.orderTier,
+    accountTier: outcome.accountTier,
+  });
+  await logSecurityEvent({
+    userId: outcome.userId,
+    eventType: 'PAYMENT_BENEFIT_REVIEW',
+    severity: 'CRITICAL',
+    message: `Payment ${paymentId} for order ${orderId} (${outcome.orderTier}) needs a review by hand: ${outcome.review}; account plan: ${outcome.accountTier}`,
   });
 }
 
@@ -314,6 +341,7 @@ async function handleWebhook(req: VercelRequest, res: VercelResponse) {
         severity: 'INFO',
         message: `Webhook ${eventName}: order ${orderId} (${outcome.orderTier}) paid with ${paymentId}; account plan: ${outcome.accountTier}`,
       });
+      await reportPaymentReview(outcome, 'webhook', orderId, paymentId);
       // The customer closed the tab before the browser confirmed: they still get their receipt
       try {
         const [owner] = (await getDb()`SELECT email, name FROM "User" WHERE id = ${outcome.userId} LIMIT 1`) as Array<{ email: string; name: string }>;

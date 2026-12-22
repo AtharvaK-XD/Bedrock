@@ -32,15 +32,16 @@ const MIN_QUESTION_TEXT_CHARS = 8;
 /**
  * Checks the shape of a parsed list of clarifying questions: 2 to 6 items, each with an id, question text of at
  * least 8 characters, one of the three question types, and (optionally) a list of non-empty option strings.
+ * `minQuestions` is lower for an idea that is already partly or fully clear.
  * Plain checks instead of a schema library: this file is loaded by every AI route, and zod alone was about half
  * of the largest routes' size.
  */
-export function checkQuestionShape(parsed: unknown): { ok: true; data: Question[] } | { ok: false; issues: Array<{ path: string; message: string }> } {
+export function checkQuestionShape(parsed: unknown, minQuestions = MIN_QUESTIONS): { ok: true; data: Question[] } | { ok: false; issues: Array<{ path: string; message: string }> } {
   const issues: Array<{ path: string; message: string }> = [];
   if (!Array.isArray(parsed)) {
     return { ok: false, issues: [{ path: '', message: 'Expected an array of questions' }] };
   }
-  if (parsed.length < MIN_QUESTIONS) issues.push({ path: '', message: `Must generate at least ${MIN_QUESTIONS} clarifying questions` });
+  if (parsed.length < minQuestions) issues.push({ path: '', message: `Must generate at least ${minQuestions} clarifying question${minQuestions === 1 ? '' : 's'}` });
   if (parsed.length > MAX_QUESTIONS) issues.push({ path: '', message: `Must generate at most ${MAX_QUESTIONS} clarifying questions` });
 
   parsed.forEach((item, i) => {
@@ -68,18 +69,23 @@ export function checkQuestionShape(parsed: unknown): { ok: true; data: Question[
   return issues.length === 0 ? { ok: true, data: parsed as Question[] } : { ok: false, issues };
 }
 
+/** Wording that only exists in Bedrock's own question prompt: a "question" that carries it leaks the instructions. */
+const INTERNAL_QUESTION_TEXT = /UNTRUSTED_USER_INPUT|not_a_request|OUTPUT FORMAT \(strict\)|FOCUS FOR THIS FIELD|STEP [123]\. (?:INTENT|CLARITY|QUESTIONS)/i;
+
 /**
  * Why a set of questions (already repaired by normalizeQuestions) should not be shown to the user, or an empty list
  * when they are fine: wrong shape (2 to 6 questions with real text), coding terms in an image or video profile
  * (the profiles forbid them), or chatty filler. Messages never repeat the user's text.
  * detectForbiddenTerms only knows the spellings image_generation / video_generation, hence the mapping.
  */
-export function checkQuestionQuality(questions: unknown, profileId: string, userIdea?: string): string[] {
-  const shape = checkQuestionShape(questions);
+export function checkQuestionQuality(questions: unknown, profileId: string, userIdea?: string, minQuestions = MIN_QUESTIONS): string[] {
+  const shape = checkQuestionShape(questions, minQuestions);
   if (!shape.ok) return shape.issues.map((i) => (i.path ? `${i.path}: ${i.message}` : i.message));
 
-  const { forbiddenTerms, fluffTerms } = detectForbiddenTerms(JSON.stringify(shape.data), profileId, userIdea);
+  const text = JSON.stringify(shape.data);
+  const { forbiddenTerms, fluffTerms } = detectForbiddenTerms(text, profileId, userIdea);
   return [
+    ...(INTERNAL_QUESTION_TEXT.test(text) ? ['repeats Bedrock\'s internal instructions'] : []),
     ...forbiddenTerms.map((t) => `contains the coding term "${t}", which the ${profileId} profile forbids`),
     ...fluffTerms.map((t) => `contains conversational filler "${t}"`),
   ];

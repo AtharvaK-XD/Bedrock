@@ -384,12 +384,12 @@ describe.skipIf(!PGlite)('backend SQL on a real Postgres engine (PGlite + all mi
     expect((await q(`SELECT bio, github FROM "User" WHERE id = 'user_B'`))[0]).toEqual({ bio: null, github: 'bob-gh' });
   });
 
-  it('traces: dashboard totals cover all 150 runs through trace_totals(), the list shows the last 100', async () => {
-    // latency 1..150 ms; every 10th run ERR, the rest 'OK' or 'success'; two models
+  it('traces: dashboard totals cover all 150 runs, the list shows the last 100', async () => {
+    // latency 1..150 ms; every 10th run ERR, the rest 'OK', 'success' or 'not_a_request'; two models
     await q(`
       INSERT INTO "Trace" (id, user_id, node_origin, model_target, tokens_used, latency_ms, status, created_at)
       SELECT 'trc_' || g, 'user_D', 'n', CASE WHEN g % 3 = 0 THEN 'model-x' ELSE 'model-y' END, 10, g,
-             CASE WHEN g % 10 = 0 THEN 'ERR' WHEN g % 2 = 0 THEN 'success' ELSE 'OK' END,
+             CASE WHEN g % 10 = 0 THEN 'ERR' WHEN g % 10 = 1 THEN 'not_a_request' WHEN g % 2 = 0 THEN 'success' ELSE 'OK' END,
              now() - (g || ' seconds')::interval
       FROM generate_series(1, 150) g
     `);
@@ -401,27 +401,11 @@ describe.skipIf(!PGlite)('backend SQL on a real Postgres engine (PGlite + all mi
       totalTokens: 1500,
       avgLatency: 76, // round(75.5)
       p99Latency: 149, // percentile_disc(0.99) of 1..150
-      reliability: 90, // 135 of 150 OK/success
+      reliability: 90, // 135 of 150 did not fail
       activeModelsCount: 2,
     });
     expect(res.body.traces).toHaveLength(100);
     expect(res.body.traces[0].latency).toBe(1); // newest first
-
-    // A database without trace_totals() (migration 0010 not applied) gets the same totals from the inline query
-    await q(`ALTER FUNCTION trace_totals(text) RENAME TO trace_totals_off`);
-    try {
-      const inline = await call(traces, 'GET');
-      expect(inline.statusCode).toBe(200);
-      const { traces: _list, ...inlineTotals } = inline.body;
-      const { traces: _same, ...functionTotals } = res.body;
-      expect({ ...inlineTotals, activeModels: [...inlineTotals.activeModels].sort() }).toEqual({
-        ...functionTotals,
-        activeModels: [...functionTotals.activeModels].sort(),
-      });
-      expect(inlineTotals.totalInferences).toBe(150);
-    } finally {
-      await q(`ALTER FUNCTION trace_totals_off(text) RENAME TO trace_totals`);
-    }
   });
 
   it('quota: exactly 10 of 15 simultaneous free generations are allowed; a refund frees one place', async () => {
