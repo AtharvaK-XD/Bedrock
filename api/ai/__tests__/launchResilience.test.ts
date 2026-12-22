@@ -47,7 +47,7 @@ import testEndpoint from '../test.js';
 import generateQuestions from '../generate-questions.js';
 import workflows from '../../workflows/index.js';
 import { AiCompletionError, AI_DEFAULT_BUDGET_MS } from '../../_lib/ai.js';
-import { afterResponse, TRUNCATED_ANSWER_MESSAGE } from '../../_lib/aiHttp.js';
+import { afterResponse, STOPPED_ANSWER_MESSAGE, TRUNCATED_ANSWER_MESSAGE } from '../../_lib/aiHttp.js';
 import { getUseCaseProfile } from '../../_lib/useCaseProfiles.js';
 
 const signedInUser = { id: 'user_A', email: 'a@example.com', name: 'A', role: 'r', plan: 'Free Plan', subscriptionTier: 'free', isGuest: false };
@@ -120,7 +120,7 @@ describe('the AI budget is counted from the request\'s arrival', () => {
   it.each([
     ['synthesize', () => synthesize(mockReq({ idea: { rawText: 'an idea' } }), mockRes()), 'a long enough prompt document'],
     ['synthesize stream', () => synthesize(mockReq({ idea: { rawText: 'an idea' }, stream: true }), mockRes()), 'text'],
-    ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes()), '<updated_prompt>new</updated_prompt>'],
+    ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes()), '<updated_prompt>new</updated_prompt>'],
     ['test', () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes()), 'hi'],
     ['test stream', () => testEndpoint(mockReq({ prompt: 'hello', stream: true }), mockRes()), 'hi'],
     ['generate-questions', () => generateQuestions(mockReq({ ideaText: 'an app' }), mockRes()), VALID_QUESTIONS],
@@ -176,7 +176,7 @@ describe('usage traces never hold back the answer', () => {
   it.each([
     ['test (JSON)', () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes())],
     ['test (stream)', () => testEndpoint(mockReq({ prompt: 'hello', stream: true }), mockRes())],
-    ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'i' }), mockRes())],
+    ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes())],
     ['generate-questions', () => generateQuestions(mockReq({ ideaText: 'an app' }), mockRes())],
   ])('%s', async (name, call) => {
     h.executeAiCompletion.mockResolvedValue({ text: name === 'generate-questions' ? VALID_QUESTIONS : '<updated_prompt>new</updated_prompt>', model: 'm' });
@@ -207,11 +207,21 @@ describe('usage traces never hold back the answer', () => {
 });
 
 describe('a cut-off stream says so in its final event', () => {
-  const streamOnce = (truncated: boolean) =>
+  const streamOnce = (truncated: boolean, stopReason?: 'filtered') =>
     h.executeAiCompletion.mockImplementation(async (_p: string, _s: string, _u: unknown, onToken: (t: string) => void) => {
       onToken('partial');
-      return { text: 'partial', model: 'm', ...(truncated ? { truncated: true } : {}) };
+      return { text: 'partial', model: 'm', ...(truncated ? { truncated: true } : {}), ...(stopReason ? { stopReason } : {}) };
     });
+
+  it.each([
+    ['synthesize', () => mockReq({ idea: { rawText: 'an idea' }, stream: true }), synthesize],
+    ['test', () => mockReq({ prompt: 'hello', stream: true }), testEndpoint],
+  ] as const)('%s: an answer the provider stopped is not described as too long', async (_name, req, handler) => {
+    streamOnce(true, 'filtered');
+    const res = mockRes();
+    await handler(req(), res);
+    expect(sseEvents(res).find((e: any) => e.done)).toMatchObject({ truncated: true, message: STOPPED_ANSWER_MESSAGE });
+  });
 
   it.each([
     ['synthesize', () => mockReq({ idea: { rawText: 'an idea' }, stream: true }), synthesize],

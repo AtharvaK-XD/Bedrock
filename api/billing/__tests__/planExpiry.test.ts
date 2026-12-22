@@ -151,12 +151,13 @@ describe.skipIf(!PGlite)('plan end date on a real Postgres engine', () => {
     await order('u_a', 'ultimate');
     const ultimateEnd = (await user('u_a')).plan_expires_at;
     const pro = await order('u_a', 'pro');
-    expect(pro).toMatchObject({ kind: 'paid', orderTier: 'pro', accountTier: 'ultimate' });
+    expect(pro).toMatchObject({ kind: 'paid', orderTier: 'pro', accountTier: 'ultimate', review: 'ULTIMATE_ALREADY_RUNNING' });
     expect(await user('u_a')).toMatchObject({ subscription_tier: 'ultimate', plan_expires_at: ultimateEnd });
 
     await q(`UPDATE "User" SET plan_expires_at = now() - interval '1 day' WHERE id = 'u_a'`);
     const after = await order('u_a', 'pro');
     expect(after).toMatchObject({ kind: 'paid', accountTier: 'pro' });
+    expect(after).not.toHaveProperty('review');
     expect((await user('u_a')).subscription_tier).toBe('pro');
     expect(daysFromNow((await user('u_a')).plan_expires_at)).toBeGreaterThan(29.99);
   });
@@ -172,8 +173,44 @@ describe.skipIf(!PGlite)('plan end date on a real Postgres engine', () => {
   it('an account that already has this plan with no end date keeps no end date', async () => {
     await q(`UPDATE "User" SET subscription_tier = 'ultimate', plan = 'Ultimate Plan', plan_expires_at = NULL WHERE id = 'u_a'`);
     const r = await order('u_a', 'ultimate');
-    expect(r).toMatchObject({ kind: 'paid', planExpiresAt: null });
+    expect(r).toMatchObject({ kind: 'paid', planExpiresAt: null, review: 'PLAN_HAS_NO_END_DATE' });
     expect((await user('u_a')).plan_expires_at).toBeNull();
+  });
+
+  it.each([
+    ['pro', 'ultimate'],
+    ['advanced', 'pro'], // "advanced" is the older name of Pro
+  ] as const)('a %s plan with no end date replaced by a dated %s plan is marked for review', async (had, buys) => {
+    await q(`UPDATE "User" SET subscription_tier = $1, plan = 'Pro Plan', plan_expires_at = NULL WHERE id = 'u_a'`, [had]);
+    expect(await order('u_a', buys)).toMatchObject({ kind: 'paid', accountTier: buys, review: 'NO_END_DATE_PLAN_REPLACED' });
+    expect(daysFromNow((await user('u_a')).plan_expires_at)).toBeGreaterThan(29.99); // the plan rule itself is unchanged
+  });
+
+  it('ordinary payments (first, renewal, upgrade, after the end) are not marked for review', async () => {
+    expect(await order('u_a', 'pro')).not.toHaveProperty('review');
+    expect(await order('u_a', 'pro')).not.toHaveProperty('review');
+    expect(await order('u_a', 'ultimate')).not.toHaveProperty('review');
+    expect(await order('u_a', 'ultimate')).not.toHaveProperty('review');
+    await q(`UPDATE "User" SET plan_expires_at = now() - interval '1 day' WHERE id = 'u_a'`);
+    expect(await order('u_a', 'ultimate')).not.toHaveProperty('review');
+  });
+
+  it('without permission to write the end date nothing is applied: the order stays unpaid and can be paid later', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await q(`UPDATE "User" SET subscription_tier = 'pro', plan = 'Pro Plan', plan_expires_at = now() - interval '10 days' WHERE id = 'u_a'`);
+    await db.exec(`CREATE ROLE no_expiry; GRANT SELECT ON "User", "PaymentRecord" TO no_expiry; GRANT UPDATE ON "PaymentRecord" TO no_expiry;
+      GRANT UPDATE (subscription_tier, plan, updated_at) ON "User" TO no_expiry; GRANT INSERT ON "PaymentRecord" TO no_expiry; SET ROLE no_expiry`);
+    try {
+      await expect(order('u_a', 'pro')).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await db.exec('RESET ROLE');
+    }
+    const id = String(n).padStart(6, '0');
+    expect((await q(`SELECT status, payment_id FROM "PaymentRecord" WHERE order_id = $1`, [`order_Exp${id}`]))[0]).toEqual({ status: 'created', payment_id: null });
+    expect(daysFromNow((await user('u_a')).plan_expires_at)).toBeLessThan(0);
+    // the permission is fixed: the retry applies the same payment in full
+    expect(await completePaidOrder(sql, { orderId: `order_Exp${id}`, paymentId: `pay_Exp${id}`, signature: null, userId: 'u_a' })).toMatchObject({ kind: 'paid' });
+    expect(daysFromNow((await user('u_a')).plan_expires_at)).toBeGreaterThan(29.99);
   });
 
   it('the same payment again changes nothing and reports the same end date', async () => {
@@ -185,25 +222,20 @@ describe.skipIf(!PGlite)('plan end date on a real Postgres engine', () => {
   });
 });
 
-describe('a deploy ahead of migration 0020 still applies the payment', () => {
+describe('a database that cannot store the plan end date', () => {
   beforeEach(() => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
-  it('falls back to the statement without an end date and raises a BILLING_ALERT line', async () => {
-    const texts: string[] = [];
-    const sql = vi.fn(async (strings: TemplateStringsArray) => {
-      const text = strings.join('?');
-      texts.push(text);
-      if (text.includes('plan_expires_at')) throw Object.assign(new Error('column "plan_expires_at" does not exist'), { code: '42703' });
-      return [{ user_id: 'u_a', tier: 'pro', amount: 170_000, currency: 'INR', upgraded: 1 }];
+  it.each(['42703', '42501'])('refuses the payment (%s), tries no other statement and raises a BILLING_ALERT line', async (code) => {
+    const sql = vi.fn(async () => {
+      throw Object.assign(new Error('plan_expires_at is not available'), { code });
     });
-    const r = await completePaidOrder(sql as any, { orderId: 'order_Fallback01', paymentId: 'pay_Fallback01', signature: null, userId: 'u_a' });
-    expect(r).toEqual({ kind: 'paid', orderTier: 'pro', accountTier: 'pro', userId: 'u_a', planExpiresAt: null, amount: 170_000, currency: 'INR' });
-    expect(texts).toHaveLength(2);
-    expect(texts[1]).not.toContain('plan_expires_at');
-    expect((console.error as any).mock.calls.flat().join(' ')).toContain('[BILLING_ALERT]');
-    expect((console.error as any).mock.calls.flat().join(' ')).toContain('PLAN_EXPIRY_COLUMN_MISSING');
+    await expect(completePaidOrder(sql as any, { orderId: 'order_Fallback01', paymentId: 'pay_Fallback01', signature: null, userId: 'u_a' })).rejects.toMatchObject({ code });
+    expect(sql).toHaveBeenCalledTimes(1);
+    const logged = (console.error as any).mock.calls.flat().join(' ');
+    expect(logged).toContain('[BILLING_ALERT]');
+    expect(logged).toContain('PLAN_EXPIRY_COLUMN_MISSING');
   });
 
   it('other database errors are not swallowed', async () => {

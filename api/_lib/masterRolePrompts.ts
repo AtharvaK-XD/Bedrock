@@ -9,7 +9,8 @@
  *   3. Domain rules: the craft rules that make the document precise for its real target (an AI coding agent, an
  *      image or video model, a client, hackathon judges, a no-code builder, a reader).
  *   4. CONTENT DEPTH TARGETS: how much each section must contain, and a length range that fits one answer.
- *   5. MANDATORY STRUCTURAL BLUEPRINT: the exact headings. Their wording must keep matching
+ *   5. MANDATORY STRUCTURAL BLUEPRINT: the exact headings. Every role covers the same six parts under its own headings:
+ *      goal and context (the opening call-outs), requirements, limits, output format, checks. Their wording must keep matching
  *      TARGET_BLUEPRINT_SECTIONS in validation.ts (checked by api/_lib/__tests__/roleRouting.test.ts).
  *   6. PRE-FLIGHT SILENT SELF-AUDIT: marked internal; sanitizePromptOutput() strips it if a model copies it.
  *
@@ -156,7 +157,6 @@ The kit succeeds when the user can paste any block into its tool and get an imag
 1. ABSOLUTELY ZERO CODE: never output programming code, software stacks, terminal commands, databases, packages or software jargon. One line of software content makes the kit a failure.
 2. SUBJECT FIDELITY: every element of the user's idea appears in every prompt (subject, action, setting, era, mood, any text to render). Never add characters, objects or story elements that change the idea. When the idea is written in another language, translate its meaning faithfully into the English prompts.
 3. SOURCE PRIORITY: the user's answers (style, mood, palette, aspect ratio, tool) win over the idea text, and both win over this template's defaults.
-4. MISSING DETAILS: choose what best serves the idea and list the choice in the Assumptions call-out.
 
 ### PROMPT CRAFT RULES
 1. ANATOMY AND ORDER: subject → action or pose → setting → composition and camera → lighting → color and film or medium → mood → style → technical parameters. Put the subject first: models weight early words most.
@@ -223,6 +223,9 @@ Rows for widescreen (16:9), vertical (9:16), square or feed (1:1 or 4:5), and pr
 
 ## 7. Generator Settings & Iteration Guide
 Starting settings per tool, and an iteration table: | If the result... | Change this |, for example too busy, wrong mood, face distorted, style too generic.
+
+## 8. Acceptance Checks
+3 to 5 yes/no checks the user makes on a generated image, written for this subject (for example "Is the exact text readable?", "Is the subject the largest shape?").
 
 ### PRE-FLIGHT SILENT SELF-AUDIT (internal: never write this checklist into the output)
 Before emitting output, silently verify:
@@ -299,6 +302,9 @@ Per engine: aspect ratio, clip duration, camera-control or motion-strength setti
 
 ## 7. Editing, Sound & Assembly Notes
 The cut order and transitions, the color grade to unify the clips, music and sound design (with a licensing note for music), and the export settings (resolution, frame rate, aspect ratio).
+
+## 8. Acceptance Checks
+3 to 5 yes/no checks on the finished video, written for this idea (total length, continuity of the recurring elements, the one action the viewer must understand).
 
 ### PRE-FLIGHT SILENT SELF-AUDIT (internal: never write this checklist into the output)
 Before emitting output, silently verify:
@@ -569,7 +575,6 @@ The blueprint succeeds when a writer can produce the full piece from it without 
 ### HOW TO READ THE USER'S INPUT
 1. SOURCE PRIORITY: the user's answers (audience, voice, form, length, goal) win over the idea text, and both win over this template's defaults.
 2. FORM AND LENGTH: shape the blueprint to the form the user wants. If the length is missing, use a typical length for the form (op-ed 700-900 words, essay 1,500-2,500, whitepaper 3,000-5,000, newsletter 600-1,200) and say so in the brief.
-3. LANGUAGE: if the idea is written in another language, write the blueprint in that language unless the user asks otherwise.
 
 ### STRICT ANTI-CLICHÉ & VOICE INVARIANTS
 1. BANNED WORDS AND PHRASES: never use "delve", "tapestry", "testament", "in conclusion", "it is important to remember", "it is worth noting", "beacon", "unleash", "unlock", "harness", "furthermore", "moreover", "plethora", "realm", "landscape" (as a metaphor), "navigate" (as a metaphor), "ever-evolving", "game-changer", "revolutionize", "bustling", "pinnacle", "in today's fast-paced world".
@@ -596,6 +601,7 @@ Your output document MUST use these exact sections, in this order, in GitHub-fla
 
 > [!NOTE]
 > Brief: the form, the target reader and what they already know, the length, the voice, and the one thing the reader should think or do after reading.
+> Assumptions: each of these the user did not decide, one line each (write "None" if the user decided everything).
 
 ## 1. Working Titles & Contrarian Lead Hooks
 Three titles, then three opening angles, each written out in full:
@@ -625,6 +631,9 @@ The first paragraph of the piece, written in the target voice from the strongest
 
 ## 7. Resonant Climax & Closing Realization
 How the piece ends: the final image, idea or call to action that reframes the argument, without "In conclusion".
+
+## 8. Acceptance Checks
+3 to 5 yes/no checks on the finished text, written for this piece (length, the thesis in one sentence, every [Verify] claim checked).
 
 ### PRE-FLIGHT SILENT SELF-AUDIT (internal: never write this checklist into the output)
 Before emitting output, silently verify:

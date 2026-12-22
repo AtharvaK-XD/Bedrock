@@ -18,6 +18,16 @@ describe('workspace backup policy', () => {
     }
   });
 
+  it('leaves out every key nobody has approved, including versioned and per-account names', () => {
+    for (const key of [
+      'bedrock_api_keys_v2', 'bedrock_api_keys:user_B', 'bedrock_some_future_key',
+      'bedrock_user_init_user_B', 'bedrock_onboarding_completed_user_B', 'bedrock_generator_history:user_B',
+      'bedrock_daily_prompt_usage', 'bedrock_weekly_prompts', 'bedrock_cached_models_openai', 'bedrock_project_directory',
+    ]) {
+      expect(isBackupKey(key), key).toBe(false);
+    }
+  });
+
   it('ignores anything that is not a Bedrock key', () => {
     expect(isBackupKey('clerk_db_jwt')).toBe(false);
     expect(isBackupKey('__proto__')).toBe(false);

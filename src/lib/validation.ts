@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseQuestionReply, roleKey, type QuestionReply } from './useCaseProfiles';
 
 // No runtime code generation: zod otherwise probes `Function('')` to pick a faster path, which a strict
 // Content-Security-Policy (no 'unsafe-eval') reports as a violation on every page. Same results either way.
@@ -25,6 +26,8 @@ export interface ValidationResult<T = string> {
   missingSections: string[];
   repairedText?: string;
   data?: T;
+  intent?: QuestionReply['intent'];
+  clarity?: QuestionReply['clarity'];
 }
 
 /**
@@ -41,10 +44,15 @@ export const ClarifyingQuestionsArraySchema = z.array(ClarifyingQuestionItemSche
   .min(2, 'Must generate at least 2 clarifying questions')
   .max(6, 'Must generate at most 6 clarifying questions');
 
+const MAX_NORMALIZED_QUESTIONS = 6;
+const MAX_NORMALIZED_OPTIONS = 5;
+const MAX_NORMALIZED_QUESTION_CHARS = 250;
+const MAX_NORMALIZED_OPTION_CHARS = 100;
+
 /**
  * Normalizes clarifying questions from any raw LLM response format.
- * Translates provider variations (e.g. `question` vs `questionText`, `type` vs `questionType`,
- * `choices` vs `options`, numeric IDs, or string arrays) into standard Bedrock Question objects.
+ * Translates provider variations into standard Bedrock Question objects with size limits
+ * (250 chars per question, up to 5 options of 100 chars).
  */
 export function normalizeQuestions(raw: any): Question[] {
   if (!raw) return [];
@@ -89,14 +97,14 @@ export function normalizeQuestions(raw: any): Question[] {
   const normalized: Question[] = [];
 
   list.forEach((item, index) => {
-    if (!item) return;
+    if (!item || normalized.length >= MAX_NORMALIZED_QUESTIONS) return;
 
     if (typeof item === 'string') {
-      const trimmed = item.trim();
+      const trimmed = item.trim().slice(0, MAX_NORMALIZED_QUESTION_CHARS);
       if (trimmed) {
         normalized.push({
           id: `q${index + 1}`,
-          questionText: trimmed.length < 8 ? `${trimmed} (Please specify)` : trimmed,
+          questionText: (trimmed.length < 8 ? `${trimmed} (Please specify)` : trimmed).slice(0, MAX_NORMALIZED_QUESTION_CHARS),
           questionType: 'free_text',
         });
       }
@@ -105,7 +113,7 @@ export function normalizeQuestions(raw: any): Question[] {
 
     if (typeof item !== 'object') return;
 
-    const id = String(item.id ?? item.key ?? item._id ?? item.index ?? `q${index + 1}`);
+    const id = String(item.id ?? item.key ?? item._id ?? item.index ?? `q${index + 1}`).slice(0, 100);
 
     const rawText =
       item.questionText ??
@@ -124,6 +132,7 @@ export function normalizeQuestions(raw: any): Question[] {
     } else if (questionText.length < 8) {
       questionText = `${questionText} (Please specify)`;
     }
+    questionText = questionText.slice(0, MAX_NORMALIZED_QUESTION_CHARS);
 
     const rawType = String(
       item.questionType ??
@@ -146,7 +155,9 @@ export function normalizeQuestions(raw: any): Question[] {
           }
           return String(opt).trim();
         })
-        .filter((opt: string) => opt.length > 0);
+        .map((opt: string) => opt.slice(0, MAX_NORMALIZED_OPTION_CHARS))
+        .filter((opt: string) => opt.length > 0)
+        .slice(0, MAX_NORMALIZED_OPTIONS);
 
       if (options.length === 0) {
         options = undefined;
@@ -282,6 +293,34 @@ export interface BlueprintSectionRequirement {
 }
 
 export const TARGET_BLUEPRINT_SECTIONS: Record<string, BlueprintSectionRequirement[]> = {
+  writing: [
+    {
+      name: 'Working Titles & Lead Hooks',
+      patterns: [/working\s+titles?/i, /lead\s+hooks?/i, /opening\s+(?:angles?|hooks?)/i, /headline/i],
+      description: 'Title options and opening hooks',
+    },
+    {
+      name: 'Narrative Spine & Central Thesis',
+      patterns: [/narrative\s+spine/i, /central\s+thesis/i, /core\s+thesis/i, /thesis/i],
+      description: 'The central thesis and the argument it rests on',
+    },
+    {
+      name: 'Section-by-Section Outline',
+      patterns: [/section[-\s]by[-\s]section/i, /structural\s+outline/i, /\boutline\b/i],
+      description: 'An outline of every section with its argument and evidence',
+    },
+    {
+      name: 'Voice, Tone & Cadence Guide',
+      patterns: [/\bvoice\b/i, /\btone\b/i, /cadence/i, /prose\s+style/i],
+      description: 'How the piece should sound',
+    },
+    {
+      name: 'Closing',
+      patterns: [/climax/i, /closing/i, /\bending\b/i, /final\s+(?:thought|realization|section)/i, /call\s+to\s+action/i],
+      description: 'How the piece ends',
+    },
+  ],
+
   image_generation: [
     {
       name: 'Visual Concept & Art Direction',
@@ -527,13 +566,39 @@ export function detectForbiddenTerms(
   return { forbiddenTerms, fluffTerms, lazyStubs };
 }
 
+const QUESTION_COUNT: Record<QuestionReply['clarity'], { min: number; max: number }> = {
+  vague: { min: 2, max: 4 },
+  partial: { min: 1, max: 3 },
+  clear: { min: 0, max: 1 },
+};
+
+const INTERNAL_QUESTION_TEXT = /UNTRUSTED_USER_INPUT|not_a_request|OUTPUT FORMAT \(strict\)|FOCUS FOR THIS FIELD|STEP [123]\. (?:INTENT|CLARITY|QUESTIONS)/i;
+
 /**
- * Validates generated clarifying questions against schema and forbidden terms.
+ * Best guess of a prompt document's role from the sections it contains (for refine).
+ */
+export function inferRoleFromDocument(text: string): string | null {
+  if (!text || !text.trim()) return null;
+  const scores = Object.entries(TARGET_BLUEPRINT_SECTIONS)
+    .map(([role, sections]) => ({
+      role,
+      score: sections.filter((s) => s.patterns.some((p) => p.test(text))).length / Math.max(1, sections.length),
+    }))
+    .sort((a, b) => b.score - a.score);
+  const [best, next] = scores;
+  if (!best || best.score < 0.6 || best.score - (next?.score ?? 0) < 0.15) return null;
+  return best.role;
+}
+
+/**
+ * Validates generated clarifying questions against the v2 reply object (and legacy JSON arrays),
+ * clarity counts (vague: 2..4, partial: 1..3, clear: 0..1), internal instruction leaks, and forbidden terms.
  */
 export function validateQuestionsOutput(
   rawText: string,
   targetType: string,
-  userIdea?: string
+  userIdea?: string,
+  options?: { force?: boolean }
 ): ValidationResult<Question[]> {
   const issues: ValidationIssue[] = [];
 
@@ -542,39 +607,39 @@ export function validateQuestionsOutput(
     return { isValid: false, issues, forbiddenTermsFound: [], missingSections: [] };
   }
 
-  // 1. Clean JSON wrapper
-  const cleaned = rawText
-    .replace(/^```json\s*/i, '')
-    .replace(/^```\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-
-  let parsed: any;
+  let reply: QuestionReply;
   try {
-    // If wrapped in object e.g. { questions: [...] }
-    const directParse = JSON.parse(cleaned);
-    parsed = Array.isArray(directParse) ? directParse : directParse.questions || directParse.data || directParse.clarifyingQuestions || [directParse];
+    reply = parseQuestionReply(rawText);
   } catch (err: any) {
-    // Try regex extraction of array
-    const match = cleaned.match(/\[\s*\{[\s\S]*\}\s*\]/);
-    if (match) {
-      try {
-        parsed = JSON.parse(match[0]);
-      } catch {
-        issues.push({ type: 'schema', message: `Malformed JSON array: ${err.message}` });
-        return { isValid: false, issues, forbiddenTermsFound: [], missingSections: [] };
-      }
-    } else {
-      issues.push({ type: 'schema', message: 'Output does not contain a JSON array of questions' });
-      return { isValid: false, issues, forbiddenTermsFound: [], missingSections: [] };
-    }
+    issues.push({
+      type: 'schema',
+      message: err?.message || 'Output does not contain a JSON question reply object or array',
+    });
+    return { isValid: false, issues, forbiddenTermsFound: [], missingSections: [] };
   }
 
-  // Normalize questions to standard Bedrock schema
-  parsed = normalizeQuestions(parsed);
+  if (reply.intent === 'not_a_request' && options?.force !== true) {
+    return {
+      isValid: true,
+      issues: [],
+      forbiddenTermsFound: [],
+      missingSections: [],
+      data: [],
+      intent: 'not_a_request',
+      clarity: 'vague',
+    };
+  }
 
-  // 2. Validate array schema with Zod
-  const zodResult = ClarifyingQuestionsArraySchema.safeParse(parsed);
+  const clarity: QuestionReply['clarity'] = options?.force === true ? 'vague' : reply.clarity;
+  const { min, max } = QUESTION_COUNT[clarity];
+  const parsed = reply.questions.slice(0, max);
+
+  const schema = z
+    .array(ClarifyingQuestionItemSchema)
+    .min(min, `Must generate at least ${min} clarifying question${min === 1 ? '' : 's'}`)
+    .max(max, `Must generate at most ${max} clarifying question${max === 1 ? '' : 's'}`);
+
+  const zodResult = schema.safeParse(parsed);
   if (!zodResult.success) {
     for (const error of zodResult.error.issues) {
       issues.push({
@@ -584,8 +649,14 @@ export function validateQuestionsOutput(
     }
   }
 
-  // 3. Check forbidden terms across questions
   const fullTextToScan = JSON.stringify(parsed);
+  if (INTERNAL_QUESTION_TEXT.test(fullTextToScan)) {
+    issues.push({
+      type: 'wrapper_leak',
+      message: "Questions repeat Bedrock's internal instructions",
+    });
+  }
+
   const { forbiddenTerms, fluffTerms } = detectForbiddenTerms(fullTextToScan, targetType, userIdea);
 
   if (forbiddenTerms.length > 0) {
@@ -615,6 +686,8 @@ export function validateQuestionsOutput(
     forbiddenTermsFound: forbiddenTerms,
     missingSections: [],
     data: isValid ? (zodResult.data as Question[]) : (parsed as Question[]),
+    intent: 'request',
+    clarity,
   };
 }
 
@@ -686,7 +759,9 @@ export function validateSynthesisOutput(
   }
 
   // 4. Check Blueprint Section Requirements (Schema)
-  const requirements = TARGET_BLUEPRINT_SECTIONS[targetType] || TARGET_BLUEPRINT_SECTIONS.coding_agent;
+  const resolvedRole = roleKey(targetType);
+  const blueprintKey = resolvedRole === 'freelance_brief' ? 'freelancer_brief' : resolvedRole;
+  const requirements = TARGET_BLUEPRINT_SECTIONS[blueprintKey] || TARGET_BLUEPRINT_SECTIONS.coding_agent;
   for (const req of requirements) {
     const hasSection = req.patterns.some(pattern => pattern.test(trimmed));
     if (!hasSection) {
@@ -728,15 +803,16 @@ export function buildRepairMessage(params: {
 
   if (mode === 'questions') {
     const repairSystemPrompt = `You are Bedrock's Quality Guard Engine.
-Your task is to fix and regenerate the clarifying questions that previously failed validation.
+Your task is to fix and regenerate the JSON reply that previously failed validation.
 CRITICAL MANDATES:
-1. Output MUST be strictly a valid raw JSON array of 3 to 4 objects without markdown fences, comments, or backticks.
-2. Each object MUST have "id" (string), "questionText" (string), "questionType" ('single_select' | 'multi_select' | 'free_text'), and "options" (array of strings for select types).
+1. Output MUST be strictly ONE valid JSON object without markdown fences, comments, or backticks, matching:
+   { "intent": "request" | "not_a_request", "clarity": "vague" | "partial" | "clear", "questions": [...] }.
+2. Each question object MUST have "id" (string), "questionText" (string), "questionType" ('single_select' | 'multi_select' | 'free_text'), and "options" (3 to 5 short strings for select types). Keep "questions" empty when "intent" is "not_a_request" or "clarity" is "clear".
 ${validation.forbiddenTermsFound.length > 0 ? `3. STRICT FORBIDDEN TERMS: The following terms are 100% prohibited: [${forbiddenTermsStr}]. DO NOT mention code, databases, or frameworks.` : ''}
 4. NO conversational fluff or preamble.`;
 
     const repairUserPrompt = `REPAIR DIRECTIVE:
-Your previous question generation failed Bedrock quality validation for target "${targetType}".
+Your previous question reply failed Bedrock quality validation for target "${targetType}".
 
 Validation Errors Found:
 ${issuesListStr}
@@ -744,7 +820,7 @@ ${issuesListStr}
 Initial User Project Idea:
 ${userIdea}
 
-Regenerate exactly 3 to 4 high-leverage clarifying questions as a pure JSON array now, resolving every error above.`;
+Regenerate the JSON reply object now, resolving every error above and asking only what is still missing.`;
 
     return { repairUserPrompt, repairSystemPrompt };
   }
@@ -828,5 +904,15 @@ export function sanitizePromptOutput(text: string): string {
     cleaned = cleaned.replace(pat, '').trim();
   }
 
-  return cleaned;
+  return stripInternalChecklist(cleaned);
+}
+
+/**
+ * Removes Bedrock's own internal checklist ("PRE-FLIGHT SILENT SELF-AUDIT", meant for the model only) when a model
+ * copies it into the document.
+ */
+export function stripInternalChecklist(text: string): string {
+  return text
+    .replace(/(^|\n)(?:#{1,6}\s*|\*\*)[^\n]*SELF-AUDIT[^\n]*\n[\s\S]*?(?=\n#{1,6}\s|$)/gi, '$1')
+    .trim();
 }

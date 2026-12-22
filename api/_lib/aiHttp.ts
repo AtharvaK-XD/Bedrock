@@ -53,6 +53,13 @@ export const INPUT_LIMITS = {
 export const TRUNCATED_ANSWER_MESSAGE =
   'The answer reached its length limit, so its end may be missing. Try a shorter request, or ask for less at once.';
 
+/** Same place, when the provider stopped the answer itself (content filter): asking for less would not help. */
+export const STOPPED_ANSWER_MESSAGE =
+  'The AI model stopped before the answer was finished, so its end may be missing. Try rewording the request.';
+
+export const cutOffMessage = (stopReason?: 'filtered'): string =>
+  stopReason === 'filtered' ? STOPPED_ANSWER_MESSAGE : TRUNCATED_ANSWER_MESSAGE;
+
 /** True for a signed-in, non-guest user on a paid plan (paid users get larger rate limits). One rule for every AI route. */
 export function isPaidUser(user: { subscriptionTier?: string | null; isGuest?: boolean } | null | undefined): boolean {
   return Boolean(user && !user.isGuest && isPaidTier(user.subscriptionTier));
@@ -118,8 +125,11 @@ export function clientAbortSignal(res: VercelResponse): AbortSignal {
 export function logAiRequest(entry: {
   route: string;
   requestId: string;
-  /** 'aborted' = the client left before the answer was finished (not an error, so error alerts stay quiet) */
-  outcome: 'success' | 'error' | 'fallback' | 'aborted';
+  /**
+   * 'aborted' = the client left before the answer was finished (not an error, so error alerts stay quiet).
+   * 'rejected_input' = the text was not a request; `code` says why, and `model` is there only when the AI decided.
+   */
+  outcome: 'success' | 'error' | 'fallback' | 'aborted' | 'rejected_input';
   latencyMs: number;
   model?: string;
   code?: string;

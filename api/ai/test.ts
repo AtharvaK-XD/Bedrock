@@ -16,7 +16,7 @@ import {
   failureOutcome,
   aiDeadlineFrom,
   afterResponse,
-  TRUNCATED_ANSWER_MESSAGE,
+  cutOffMessage,
 } from '../_lib/aiHttp.js';
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
 import { BEDROCK_UNIVERSAL_GUARDRAILS, resolveDomainGuardrails } from '../_lib/aiPrompts.js';
@@ -113,7 +113,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         'X-Accel-Buffering': 'no',
       });
 
-      const { text, model, truncated, usage } = await executeAiCompletion(
+      const { text, model, truncated, stopReason, usage } = await executeAiCompletion(
         prompt,
         systemPrompt,
         user?.id,
@@ -143,7 +143,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }));
       }
 
-      res.write(`data: ${JSON.stringify({ done: true, text, modelTarget: model, latencyMs: latency, tokensUsed: tokens, status: 'success', ...(truncated ? { truncated: true, message: TRUNCATED_ANSWER_MESSAGE } : {}), ...jsonFields(wantsJson, text) })}\n\n`);
+      res.write(`data: ${JSON.stringify({ done: true, text, modelTarget: model, latencyMs: latency, tokensUsed: tokens, status: 'success', ...(truncated ? { truncated: true, message: cutOffMessage(stopReason) } : {}), ...jsonFields(wantsJson, text) })}\n\n`);
       res.write('data: [DONE]\n\n');
       res.end();
       logAiRequest({ route: 'ai/test', requestId, outcome: 'success', latencyMs: latency, model, stream: true, ...(truncated ? { truncated: true } : {}), ...usageFields(usage) });

@@ -229,6 +229,65 @@ describe('POST /api/billing/webhook (Razorpay calls it)', () => {
     expect(alerts().join(' ')).not.toContain(WEBHOOK_SECRET);
   });
 
+  describe('a captured payment that needs a human', () => {
+    const row = { user_id: 'user_B', tier: 'pro', amount: 170_000, currency: 'INR', upgraded: 1, plan_expires_at: '2026-12-11T12:00:00.000Z', previous_tier: 'free', previous_expires_at: null };
+    const paidRow = (over: Record<string, unknown>) => (text: string) => (text.startsWith('WITH paid AS') ? [{ ...row, ...over }] : []);
+    const verify = async () => {
+      const ids = { razorpay_order_id: 'order_Hook00000001', razorpay_payment_id: 'pay_Hook000000001' };
+      const razorpay_signature = crypto.createHmac('sha256', KEY_SECRET).update(`${ids.razorpay_order_id}|${ids.razorpay_payment_id}`).digest('hex');
+      return call(billingRouter, 'POST', { ...ids, razorpay_signature });
+    };
+    const parsed = () => alerts().map((l: string) => JSON.parse(l.slice('[BILLING_ALERT] '.length)));
+
+    it.each([
+      ['Pro while Ultimate is running', { upgraded: 0, previous_tier: 'ultimate' }, 'PAID_WITHOUT_BENEFIT', 'ULTIMATE_ALREADY_RUNNING'],
+      ['the same plan with no end date', { plan_expires_at: null, previous_tier: 'pro' }, 'PAID_WITHOUT_BENEFIT', 'PLAN_HAS_NO_END_DATE'],
+      ['a plan with no end date replaced', { tier: 'ultimate', previous_tier: 'pro' }, 'NO_END_DATE_PLAN_REPLACED', 'NO_END_DATE_PLAN_REPLACED'],
+    ])('%s: one alert and one critical event, from verify and from the webhook; the answer stays a success', async (_name, over, alert, reason) => {
+      for (const [source, run] of [['verify', verify], ['webhook', () => hook(captured())]] as const) {
+        (console.error as any).mockClear();
+        h.state.events = [];
+        h.state.responder = paidRow(over);
+        expect(await run()).toMatchObject({ statusCode: 200, body: { success: true } });
+        expect(parsed()).toHaveLength(1);
+        expect(parsed()[0]).toMatchObject({ alert, reason, source, orderId: 'order_Hook00000001', paymentId: 'pay_Hook000000001', userId: 'user_B' });
+        expect(h.state.events.filter((e) => e.eventType === 'PAYMENT_BENEFIT_REVIEW')).toMatchObject([{ severity: 'CRITICAL', userId: 'user_B' }]);
+      }
+    });
+
+    it('an ordinary first payment raises no alert', async () => {
+      h.state.responder = paidRow({});
+      await verify();
+      await hook(captured());
+      expect(alerts()).toEqual([]);
+      expect(h.state.events.filter((e) => e.severity === 'CRITICAL')).toEqual([]);
+    });
+
+    it('a second payment for a paid order, or a payment stored on another order, alerts from verify too', async () => {
+      h.state.responder = (text) =>
+        text.startsWith('SELECT o.user_id') ? [{ user_id: 'user_A', tier: 'pro', status: 'captured', payment_id: 'pay_Other000000001', subscription_tier: 'pro' }] : [];
+      expectEnvelope(await verify(), 409, 'ORDER_ALREADY_PAID');
+      h.state.responder = () => {
+        throw Object.assign(new Error('duplicate'), { code: '23505' });
+      };
+      expectEnvelope(await verify(), 409, 'PAYMENT_ALREADY_USED');
+      expect(parsed().map((a: any) => [a.alert, a.source, a.reason])).toEqual([
+        ['PAYMENT_NOT_APPLIED', 'verify', 'paid_by_other_payment'],
+        ['PAYMENT_NOT_APPLIED', 'verify', 'payment_on_other_order'],
+      ]);
+    });
+
+    it('no permission to store the end date: verify and the webhook answer 500, so both can be tried again', async () => {
+      h.state.responder = () => {
+        throw Object.assign(new Error('permission denied'), { code: '42501' });
+      };
+      expectEnvelope(await verify(), 500, 'BILLING_UPDATE_FAILED');
+      expectEnvelope(await hook(captured()), 500, 'BILLING_UPDATE_FAILED');
+      expect(mail.send).not.toHaveBeenCalled();
+      expect(parsed().map((a: any) => a.alert)).toEqual(['PLAN_EXPIRY_COLUMN_MISSING', 'PLAN_UPGRADE_FAILED', 'PLAN_EXPIRY_COLUMN_MISSING', 'PLAN_UPGRADE_FAILED']);
+    });
+  });
+
   it('503 when the webhook secret is not configured (Razorpay retries later)', async () => {
     delete process.env.RAZORPAY_WEBHOOK_SECRET;
     expectEnvelope(await hook(captured()), 503, 'WEBHOOK_NOT_CONFIGURED');

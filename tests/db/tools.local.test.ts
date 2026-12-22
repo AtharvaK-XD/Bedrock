@@ -23,7 +23,8 @@ describe.skipIf(!PGlite)('growth report (db/stats.mjs)', () => {
   it('a healthy database has no warnings and lists every table', async () => {
     const s = await collectStats(neonLike(db));
     expect(s.warnings).toEqual([]);
-    expect(s.tables.map((t: any) => t.name)).toEqual(['User', 'Prompt', 'BranchingTree', 'Trace', 'SecurityLog', 'QuotaEvent', 'IdempotencyKey']);
+    expect(s.tables.map((t: any) => t.name)).toEqual(['User', 'Prompt', 'BranchingTree', 'Trace', 'SecurityLog', 'QuotaEvent', 'IdempotencyKey',
+      'WorkflowVersion', 'WorkflowRun', 'WorkflowShare']);
     expect(s.tables.find((t: any) => t.name === 'User').rows).toBe(2);
   });
 

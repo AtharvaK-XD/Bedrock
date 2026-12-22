@@ -399,7 +399,8 @@ export async function recordExecutionTrace(params: {
   modelTarget: string;
   tokensUsed: number;
   latencyMs: number;
-  status: 'success' | 'error';
+  /** 'not_a_request': the AI answered, and said the text is no idea (neither a success nor a fault) */
+  status: 'success' | 'error' | 'not_a_request';
 }) {
   try {
     const sql = getDb();
