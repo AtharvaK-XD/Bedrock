@@ -59,13 +59,18 @@ describe('website and desktop app: no coding questions for text that is no idea'
     expect(await pageGets('chess')).toContain('Online or on one screen?');
   });
 
-  it.fails('website: "hii"', async () => expect(await pageGets('hii')).not.toMatch(CODING));
-  it.fails('website: small talk the AI refuses', async () => expect(await pageGets('how was your weekend')).not.toMatch(CODING));
+  it('website: "hii"', async () => expect(await pageGets('hii')).not.toMatch(CODING));
+  it('website: small talk the AI refuses', async () => expect(await pageGets('how was your weekend')).not.toMatch(CODING));
   it.fails('website: "hii" while the server cannot be reached', async () => {
     server = 'down';
     expect(await pageGets('hii')).not.toMatch(CODING);
   });
-  it.fails('desktop app: "hii" is not sent to an AI provider with the user\'s own key', async () => {
+  it('desktop app: "hii" is not sent to an AI provider with the user\'s own key', async () => {
+    await pageGets('hii', true);
+    expect(direct).toEqual([]);
+  });
+  it.fails('desktop app: "hii" while the server cannot be reached is not sent to an AI provider either', async () => {
+    server = 'down';
     await pageGets('hii', true);
     expect(direct).toEqual([]);
   });
