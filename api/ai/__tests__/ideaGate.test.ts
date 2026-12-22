@@ -238,6 +238,46 @@ describe('the AI judges the rest, in one call', () => {
   });
 });
 
+describe('"Continue anyway" is stored under its own name, so it can be counted', () => {
+  const NORMAL = 'Wizard.generateQuestions';
+  const FORCED = 'Wizard.generateQuestions.forced';
+  const succeed = () => answer({ intent: 'request', clarity: 'vague', questions: list(3) });
+  const fail = () => executeAiCompletion.mockRejectedValue(new AiCompletionError('AI_ALL_PROVIDERS_FAILED', 'busy'));
+  const stored = () => recordExecutionTrace.mock.calls.map(([t]) => [t.nodeOrigin, t.status]);
+
+  it.each([
+    ['forced, the AI answers', { force: true }, succeed, FORCED, 'success'],
+    ['forced, the AI fails', { force: true }, fail, FORCED, 'error'],
+    ['not forced, the AI answers', {}, succeed, NORMAL, 'success'],
+    ['not forced, the AI fails', {}, fail, NORMAL, 'error'],
+    ['force is the text "true"', { force: 'true' }, succeed, NORMAL, 'success'],
+  ])('%s', async (_name, more, setUp, nodeOrigin, status) => {
+    setUp();
+    await ask('what is 2+2', more);
+    expect(stored()).toEqual([[nodeOrigin, status]]);
+  });
+
+  it('a refusal by the AI keeps the normal name', async () => {
+    answer({ intent: 'not_a_request', questions: [] });
+    await ask('what is 2+2');
+    expect(stored()).toEqual([[NORMAL, 'not_a_request']]);
+  });
+
+  it('"hii" with force: no AI call and nothing stored', async () => {
+    await ask('hii', { force: true });
+    expect(executeAiCompletion).not.toHaveBeenCalled();
+    expect(stored()).toEqual([]);
+  });
+
+  it.each([['answers', succeed], ['fails', fail]])('a visitor with force is not stored (the AI %s)', async (_name, setUp) => {
+    authenticateRequest.mockResolvedValue(null);
+    setUp();
+    await ask('what is 2+2', { force: true });
+    expect(executeAiCompletion).toHaveBeenCalledTimes(1);
+    expect(stored()).toEqual([]);
+  });
+});
+
 describe('logs never hold the idea', () => {
   it.each([
     ['junk', 'asdfgh', () => answer('')],
