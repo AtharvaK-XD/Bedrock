@@ -12,7 +12,7 @@ export interface DocumentSection {
   end: number;
 }
 
-interface Line {
+export interface Line {
   text: string;
   start: number;
   /** Behind the line break */
@@ -58,6 +58,9 @@ function readLines(document: string): { lines: Line[]; openAt: number } {
   const nested = scan(document, true);
   return nested.openAt < 0 ? nested : scan(document, false);
 }
+
+/** Every line of the document, with the information whether it is part of a code block. */
+export const documentLines = (markdown: string): Line[] => readLines(markdown).lines;
 
 /** True when a code block is never closed: a document that was cut off, or half a section. */
 export function hasOpenCodeBlock(markdown: string): boolean {
@@ -126,6 +129,8 @@ export const headingWords = (heading: string): string =>
     .replace(/^#+/, '')
     .replace(/^\s*\d{1,3}[.):]\s*/, '')
     .replace(/[*_`]/g, '')
+    // Some models write "Step‑by‑Step" with special hyphens
+    .replace(/[\u2010-\u2015]/g, '-')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();

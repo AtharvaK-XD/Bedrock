@@ -22,13 +22,18 @@ import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
 import { buildSynthesisSystemPrompt, FINAL_INTEGRITY_CHECK } from '../_lib/aiPrompts.js';
 import { getUseCaseProfile, validatePromptAgainstForbiddenTerms } from '../_lib/useCaseProfiles.js';
 import { validateSynthesisOutput, sanitizePromptOutput } from '../_lib/validation.js';
-import { findMissingSections, improveDocument } from '../_lib/documentRepair.js';
+import { improveDocument } from '../_lib/documentRepair.js';
+import { checkDocument } from '../_lib/promptChecks.js';
 import { getGroundedFacts } from '../_lib/ragGrounding.js';
 import { recordRefusal, rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
 import { createMarkerGuard, readMarker, SAFETY_ANSWER_RULE } from '../_lib/contentRules.js';
 
 type SynthesisAnswer = { questionId: string; value: string | string[] };
-type SynthesisQuestion = { id: string; questionText: string };
+type SynthesisQuestion = { id: string; questionText: string; options?: string[] };
+
+/** The choices of a question, only for the check of the finished document. Odd values are left out, never an error. */
+const readOptions = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((o): o is string => typeof o === 'string' && o.trim().length > 0 && o.length <= 200).slice(0, 10) : [];
 
 const asText = (v: unknown): string | null =>
   typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : null;
@@ -83,7 +88,8 @@ function readSynthesisInput(body: Record<string, unknown>):
     if (questionText !== undefined && questionText !== null && typeof questionText !== 'string') {
       return { error: 'Each questionText must be text' };
     }
-    questions.push({ id: asText((q as any).id) ?? '', questionText: questionText ?? '' });
+    const options = readOptions((q as any).options);
+    questions.push({ id: asText((q as any).id) ?? '', questionText: questionText ?? '', ...(options.length ? { options } : {}) });
   }
 
   return { rawIdea: ideaField.value, targetType: typeField.value || 'coding-agent', answers, questions };
@@ -212,7 +218,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       request,
       targetType,
       deadlineAt,
-      findFaults: (text) => findMissingSections(text, targetType),
+      findFaults: (text) => checkDocument(text, { idea: rawIdea, questions, answers, targetType }),
       callAi: (userPrompt, system, options) => executeAiCompletion(userPrompt, system, user?.id, undefined, Math.min(0.2, profile.temperature), { ...options, signal }),
     });
   // Opened as late as possible: a refusal must be an ordinary 422. After a 200, the desktop app would take it for a

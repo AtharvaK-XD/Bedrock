@@ -51,6 +51,8 @@ export function templateSections(targetType: string): TemplateSection[] {
   return sections;
 }
 
+const keywords = (words: string): string[] => words.match(/\p{L}{4,}/gu) ?? [];
+
 /**
  * Required sections that are not in the document. Silent when the document seems to use translated headings, and for
  * requirements that have no section of their own in the template (they are part of the notes under the title).
@@ -63,11 +65,22 @@ export function findMissingSections(document: string, targetType: string): Docum
   const recognised = headings.filter((h) => known.includes(headingWords(h)) || required.some((r) => r.patterns.some((p) => p.test(h))));
   if (headings.length > template.length || (headings.length >= 3 && recognised.length === 0)) return [];
 
+  // "Visual Page & Component Topology" is the template's "Visual Page Hierarchy & Component Layout Tree"
+  const others = headings.map(headingWords).filter((h) => !known.includes(h));
+  const reworded = (heading: string) => {
+    const words = keywords(headingWords(heading));
+    return others.some((h) => {
+      const own = keywords(h);
+      const shared = own.filter((w) => words.includes(w)).length;
+      return shared >= 2 && shared * 2 >= Math.min(own.length, words.length);
+    });
+  };
+
   const faults: DocumentFault[] = [];
   for (const requirement of required) {
     if (requirement.patterns.some((p) => p.test(document))) continue;
     const section = template.find((t) => requirement.patterns.some((p) => p.test(t.heading)));
-    if (!section || faults.some((f) => f.section === section.heading)) continue;
+    if (!section || reworded(section.heading) || faults.some((f) => f.section === section.heading)) continue;
     faults.push({ check: 'missing_section', section: section.heading, detail: `The section is missing. It must contain: ${requirement.description}.` });
   }
   return faults;
