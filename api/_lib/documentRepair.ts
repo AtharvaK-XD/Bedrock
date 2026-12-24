@@ -197,8 +197,9 @@ export interface ImproveResult {
   improved: boolean;
   /** What is still open */
   faults: DocumentFault[];
-  /** Model and tokens of the extra call. `model` only when its text was used. */
+  /** The model, only when it wrote a whole new document: one section does not change who wrote the document */
   model?: string;
+  /** Tokens of the extra call, also when its text was not used */
   usage?: TokenUsage;
 }
 
@@ -239,7 +240,7 @@ export async function improveDocument(input: ImproveInput): Promise<ImproveResul
     const changed = section && acceptSection(document, heading, section, findFaults, targetType);
     console.log(`[Quality] Section repair (${worst.check}): ${changed ? 'used' : 'not used'}`);
     if (!changed) return unchanged(faults, answer.usage);
-    return { document: changed, improved: true, faults: findFaults(changed), model: answer.model, usage: answer.usage };
+    return { document: changed, improved: true, faults: findFaults(changed), usage: answer.usage };
   } catch (err) {
     const code = (err as { code?: string } | null)?.code;
     if (code === 'AI_CLIENT_ABORTED') throw err;

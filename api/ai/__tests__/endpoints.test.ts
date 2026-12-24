@@ -549,19 +549,19 @@ describe('AI endpoints', () => {
     });
 
     describe('the trace and the log carry the real token count when the provider sent one', () => {
-      it('synthesize (JSON): counts the first call and the repair call', async () => {
+      it.each([false, true])('synthesize (stream: %s): counts the first call and the repair call', async (stream) => {
         signIn();
         executeAiCompletion
           .mockResolvedValueOnce({ text: 'too short', model: 'm', usage: { inputTokens: 100, outputTokens: 40, totalTokens: 140 } })
           .mockResolvedValueOnce({ text: 'still too short', model: 'm', usage: { inputTokens: 90, outputTokens: 30, totalTokens: 120 } });
-        await synthesize(mockReq({ idea: { rawText: 'an idea' } }), mockRes());
+        await synthesize(mockReq({ idea: { rawText: 'an idea' }, stream }), mockRes());
         expect(executeAiCompletion).toHaveBeenCalledTimes(2);
+        expect(traces()).toHaveLength(1);
         expect(traces()[0]).toMatchObject({ tokensUsed: 260, status: 'success' });
         expect(logLines().find((l: any) => l.route === 'ai/synthesize')).toMatchObject({ inputTokens: 190, outputTokens: 70 });
       });
 
       it.each([
-        ['synthesize stream', () => synthesize(mockReq({ idea: { rawText: 'an idea' }, stream: true }), mockRes())],
         ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes())],
         ['test', () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes())],
         ['generate-questions', () => generateQuestions(mockReq({ ideaText: 'an idea' }), mockRes())],

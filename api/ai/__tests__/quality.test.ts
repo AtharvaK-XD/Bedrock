@@ -14,13 +14,14 @@ vi.mock('../../_lib/ai.js', async (original) => ({ ...(await original<object>())
 import synthesize from '../synthesize.js';
 import { findSection } from '../../_lib/documentSections.js';
 import { getUseCaseProfile } from '../../_lib/useCaseProfiles.js';
+import { AiCompletionError } from '../../_lib/ai.js';
 import { ALL_TYPES, goodDocument } from '../../_lib/__tests__/goodDocument.js';
 
 const IDEA = 'secret zebra salon app';
 type Reply = string | Error | { text: string; truncated?: boolean };
 
-/** Runs the route; `body` is the JSON answer. */
-async function run(targetType: string, more: object = {}) {
+/** Runs the route; `body` is the JSON answer, `events` what a stream sent. */
+async function run(targetType: string, more: object = {}, onStart?: (r: any) => void) {
   const closers: Array<() => void> = [];
   const r: any = { statusCode: 200, body: undefined, headersSent: false, written: '', writableEnded: false };
   r.status = (code: number) => ((r.statusCode = code), r);
@@ -31,7 +32,13 @@ async function run(targetType: string, more: object = {}) {
   r.setHeader = () => r;
   r.on = (event: string, fn: () => void) => (event === 'close' && closers.push(fn), r);
   r.leave = () => closers.forEach((fn) => fn());
+  onStart?.(r);
   await (synthesize as any)({ method: 'POST', body: { idea: { rawText: IDEA, targetType }, ...more }, query: {}, headers: {} }, r);
+  r.lines = r.written.split('\n\n').filter(Boolean).map((l: string) => l.replace(/^data: /, ''));
+  r.events = r.lines.filter((l: string) => l !== '[DONE]').map((l: string) => JSON.parse(l));
+  r.tokens = r.events.map((e: any) => e.token ?? '').join('');
+  // The document, however it was sent
+  r.result = r.body ?? r.events.find((e: any) => e.done);
   return r;
 }
 
@@ -63,35 +70,45 @@ const cleanOf = (type: string) => goodDocument(type).replace(/razorpay/gi, 'salo
 /** The section the first call was asked to repair */
 const askedSection = () => /SECTION TO WRITE:\n(.*)/.exec(h.ai.mock.calls[1][0])![1].trim();
 
-describe.each(ALL_TYPES)('%s', (type) => {
+describe.each(ALL_TYPES.flatMap((type) => [[type, false], [type, true]] as const))('%s, stream: %s', (type, stream) => {
   it('a good document is not repaired', async () => {
     const doc = `${cleanOf(type)}\n\nPayment: Razorpay.`;
     replies(doc);
-    const r = await run(type, ANSWERED);
+    const r = await run(type, { ...ANSWERED, stream });
     expect(h.ai).toHaveBeenCalledTimes(1);
-    expect(r.body.promptText).toBe(doc);
+    expect(r.result.promptText).toBe(doc);
+    expect(r.written).not.toContain('checking');
   });
 
   it('a missing answer is written in one call, and every other section stays identical', async () => {
     const doc = cleanOf(type);
-    h.ai.mockImplementationOnce(async () => ({ text: doc, model: 'model-1', usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } }));
+    replies(doc);
     h.ai.mockImplementationOnce(async () => {
       const s = findSection(doc, askedSection())!;
       return { text: `${doc.slice(s.start, s.end).trim()}\n- Payment runs through Razorpay.`, model: 'model-2', usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
     });
-    const r = await run(type, ANSWERED);
+    const r = await run(type, { ...ANSWERED, stream });
     expect(h.ai).toHaveBeenCalledTimes(2);
     expect(h.ai.mock.calls[1][0]).toContain('Razorpay');
-    expect(r.body.promptText.replace(/\n- Payment runs through Razorpay\./, '')).toBe(doc);
-    expect(r.body.promptText).toContain('Razorpay');
+    expect(r.result.promptText.replace(/\n- Payment runs through Razorpay\./, '')).toBe(doc);
+    expect(r.result.promptText).toContain('Razorpay');
+    if (stream) {
+      // The first document as tokens, then one "checking", then the final document
+      expect(r.tokens).toBe(doc);
+      expect(r.events.filter((e: any) => !('token' in e)).map((e: any) => e.phase ?? (e.done && 'done'))).toEqual(['checking', 'done']);
+      expect(r.lines.at(-1)).toBe('[DONE]');
+      // The words of the repair are never sent on their own
+      expect(h.ai.mock.calls[1][3]).toBeUndefined();
+    }
     // One quota unit, both calls in one trace
     expect(h.reserveQuota).toHaveBeenCalledTimes(1);
     expect(h.trace).toHaveBeenCalledTimes(1);
-    expect(h.trace.mock.calls[0][0].tokensUsed).toBe(20);
+    expect(h.trace.mock.calls[0][0]).toMatchObject({ tokensUsed: 20, modelTarget: 'model-1' });
+    expect(r.result.modelTarget).toBe('model-1');
   });
 });
 
-describe('the first document stays', () => {
+describe.each([false, true])('the first document stays, stream: %s', (stream) => {
   const doc = cleanOf('coding_agent');
   it.each<[string, Reply]>([
     ['it says the same in other words', 'BEDROCK_SECTION_OK'],
@@ -102,12 +119,60 @@ describe('the first document stays', () => {
     ['the repair is cut off', { text: '## 1. x\nRazorpay', truncated: true }],
   ])('%s', async (_name, second) => {
     replies(doc, second);
-    const r = await run('coding_agent', ANSWERED);
+    const r = await run('coding_agent', { ...ANSWERED, stream });
     expect(r.statusCode).toBe(200);
-    expect(r.body.promptText).toBe(doc);
+    expect(r.result.promptText).toBe(doc);
+    if (stream) expect([r.lines.at(-1), r.writableEnded]).toEqual(['[DONE]', true]);
     expect(h.ai).toHaveBeenCalledTimes(2);
     expect(h.releaseQuota).not.toHaveBeenCalled();
     expect(logs.join('\n')).not.toMatch(/zebra|Razorpay/i);
+  });
+});
+
+describe('time and leaving', () => {
+  const doc = cleanOf('coding_agent');
+
+  it('no repair and no "checking" when less than 15 seconds are left', async () => {
+    const start = Date.now();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      h.ai.mockImplementationOnce(async (_p: string, _s: string, _u: unknown, onToken: (t: string) => void) => {
+        onToken(doc);
+        now.mockReturnValue(start + 36_000);
+        return { text: doc, model: 'm' };
+      });
+      const r = await run('coding_agent', { ...ANSWERED, stream: true });
+      expect(h.ai).toHaveBeenCalledTimes(1);
+      expect(r.events.at(-1)).toMatchObject({ done: true, promptText: doc });
+      expect(r.written).not.toContain('checking');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('a repair may use 20 seconds and never goes past the end of the request', async () => {
+    replies(doc, 'BEDROCK_SECTION_OK');
+    const before = Date.now();
+    await run('coding_agent', { ...ANSWERED, stream: true });
+    const [first, second] = h.ai.mock.calls.map((c) => c[5].deadlineAt);
+    expect(second).toBeLessThanOrEqual(Math.min(first, Date.now() + 20_000));
+    expect(second).toBeGreaterThan(before + 15_000);
+  });
+
+  it.each([false, true])('leaving during the check cancels the repair, stream: %s', async (stream) => {
+    let res: any;
+    replies(doc);
+    h.ai.mockImplementationOnce((_p: string, _s: string, _u: unknown, _t: unknown, _temp: unknown, options: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new AiCompletionError('AI_CLIENT_ABORTED', 'x')));
+        res.leave();
+      }));
+    const r = await run('coding_agent', { ...ANSWERED, stream }, (x) => (res = x));
+    expect(r.written).not.toContain('"done"');
+    expect(h.releaseQuota).not.toHaveBeenCalled();
+    // The first call was used, so it is counted once
+    expect(h.trace.mock.calls).toEqual([[expect.objectContaining({ status: 'success', tokensUsed: 10, modelTarget: 'model-1' })]]);
+    expect(logs.join('\n')).toContain('"outcome":"aborted"');
   });
 });
 

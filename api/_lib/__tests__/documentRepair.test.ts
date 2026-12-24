@@ -59,7 +59,7 @@ describe('repair of one section', () => {
     const r = await run({ answer: NEW_FILES });
     expect(r.callAi).toHaveBeenCalledTimes(1);
     expect(qualityStatus(r)).toBe('improved');
-    expect(r.model).toBe('repair-model');
+    expect(r.model).toBeUndefined();
     expect(r.document).toContain('starts the salon app');
     expect(without(r.document, FILES).replace(/\s+/g, ' ')).toBe(NO_FILES.replace(/\s+/g, ' '));
     const headings = splitSections(r.document).map((s) => s.heading);
@@ -163,7 +163,7 @@ describe('a whole new document', () => {
   it('is written when more than two sections are missing, and the AI gets the complete first attempt', async () => {
     const r = await run({ document: broken, answer: CODING });
     expect(r.document).toBe(CODING);
-    expect(r.improved).toBe(true);
+    expect(r).toMatchObject({ improved: true, model: 'repair-model' });
     expect((r.callAi.mock.calls[0] as unknown as string[])[0]).toContain(broken);
     const long = `${broken}\n${'middle '.repeat(500)}END`;
     expect((await run({ document: long, answer: '' }).then((x) => x.callAi.mock.calls[0] as unknown as string[]))[0]).toContain(long);

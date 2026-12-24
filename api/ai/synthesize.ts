@@ -210,7 +210,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     recordRefusal(reason, { route: 'ai/synthesize', nodeOrigin: 'Wizard.synthesize', requestId, startTime, ip, userId: user?.id, model, usage, stream: wantsStream });
     return sendNeedsDetailError(res, reason);
   };
-  const improve = (document: string, truncated: boolean) =>
+  const improve = (document: string, truncated: boolean, onRepair?: () => void) =>
     improveDocument({
       document,
       truncated,
@@ -218,6 +218,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       request,
       targetType,
       deadlineAt,
+      onRepair,
       findFaults: (text) => checkDocument(text, { idea: rawIdea, questions, answers, targetType }),
       callAi: (userPrompt, system, options) => executeAiCompletion(userPrompt, system, user?.id, undefined, Math.min(0.2, profile.temperature), { ...options, signal }),
     });
@@ -233,116 +234,86 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
   };
 
-  let answered = false;
+  const send = (event: object) => {
+    openStream();
+    res.write(`data: ${JSON.stringify(event)}\n\n`);
+    if (typeof (res as any).flush === 'function') (res as any).flush();
+  };
+
+  // Set when the first call has answered: from then on the request was paid for
+  let answered: { text: string; model: string; usage?: TokenUsage } | null = null;
+  // One usage record per request, with the tokens of all its AI calls
+  const recordUsage = (model: string, usage: TokenUsage | undefined, text: string) => {
+    if (!user?.id) return;
+    // Recorded after the answer: the answer never waits on a database write
+    afterResponse(recordExecutionTrace({
+      userId: user.id,
+      nodeOrigin: 'Wizard.synthesize',
+      modelTarget: model,
+      tokensUsed: tokensForTrace(usage, Math.max(500, Math.round(text.length / 3.5))),
+      latencyMs: Date.now() - startTime,
+      status: 'success',
+    }));
+  };
   try {
-    if (wantsStream) {
-      const guard = createMarkerGuard((token) => {
-        openStream();
-        res.write(`data: ${JSON.stringify({ token })}\n\n`);
-        if (typeof (res as any).flush === 'function') {
-          (res as any).flush();
-        }
-      });
-
-      const { text, model, truncated, stopReason, usage } = await executeAiCompletion(
-        userContent,
-        systemPrompt,
-        user?.id,
-        (token) => guard.push(token),
-        profile.temperature,
-        { deadlineAt, maxOutputTokens: AI_OUTPUT_BUDGET.synthesize, signal }
-      );
-      answered = true;
-      const marker = readMarker(text);
-      if (marker && !res.headersSent) return refuse(marker, model, usage);
-      guard.flush();
-      openStream();
-
-      // The tokens are already with the client, so a stream cannot be repaired here;
-      // run the same checks as the JSON path and report them in the final event.
-      const validation = validatePromptAgainstForbiddenTerms(text, profile.id);
-      if (!validation.valid) {
-        console.warn(`[Synthesize] Forbidden terms detected for profile "${profile.id}":`, validation.foundTerms);
-      }
-      const streamedText = sanitizePromptOutput(text);
-      const streamValidation = validateSynthesisOutput(streamedText, targetType, rawIdea);
-      if (!streamValidation.isValid) {
-        console.warn(`[Synthesize] Streamed output failed schema or forbidden-term validation (${streamValidation.issues.map(i => i.message).join('; ')}).`);
-      }
-
-      if (user?.id) {
-        // Recorded after the answer: the final event never waits on a database write
-        afterResponse(recordExecutionTrace({
-          userId: user.id,
-          nodeOrigin: 'Wizard.synthesize',
-          modelTarget: model,
-          tokensUsed: tokensForTrace(usage, Math.max(500, Math.round(text.length / 3.5))),
-          latencyMs: Date.now() - startTime,
-          status: 'success',
-        }));
-      }
-
-      res.write(`data: ${JSON.stringify({
-        done: true,
-        modelTarget: model,
-        latencyMs: Date.now() - startTime,
-        profileId: profile.id,
-        validation: validation.valid && streamValidation.isValid && !truncated ? 'passed' : 'warning',
-        flaggedTerms: Array.from(new Set([...validation.foundTerms, ...streamValidation.forbiddenTermsFound])),
-        missingSections: streamValidation.missingSections,
-        promptText: streamedText.trim(),
-        // Only present when the answer was cut off at the output limit
-        ...(truncated ? { truncated: true, message: cutOffMessage(stopReason) } : {}),
-      })}\n\n`);
-      res.write('data: [DONE]\n\n');
-      res.end();
-      logAiRequest({ route: 'ai/synthesize', requestId, outcome: 'success', latencyMs: Date.now() - startTime, model, stream: true, ...(truncated ? { truncated: true } : {}), ...usageFields(usage) });
-      return;
-    }
-
-    const { text, model, truncated, usage } = await executeAiCompletion(
+    const guard = wantsStream ? createMarkerGuard((token) => send({ token })) : null;
+    const { text, model, truncated, stopReason, usage } = await executeAiCompletion(
       userContent,
       systemPrompt,
       user?.id,
-      undefined,
+      guard ? (token) => guard.push(token) : undefined,
       profile.temperature,
       { deadlineAt, maxOutputTokens: AI_OUTPUT_BUDGET.synthesize, signal }
     );
-    answered = true;
+    answered = { text, model, usage };
     const marker = readMarker(text);
-    if (marker) return refuse(marker, model, usage);
+    if (marker && !res.headersSent) return refuse(marker, model, usage);
+    guard?.flush();
 
-    const improved = await improve(sanitizePromptOutput(text), Boolean(truncated));
+    // In a stream the user already reads the first document; the last event brings the final one
+    const improved = await improve(sanitizePromptOutput(text), Boolean(truncated), wantsStream ? () => send({ phase: 'checking' }) : undefined);
     // A repair call is paid too, so the trace counts both calls
     const totalUsage = sumUsage(usage, improved.usage);
     const finalText = improved.document;
     const effectiveModel = improved.model ?? model;
-    const finalTruncated = Boolean(truncated);
     const finalValidation = validateSynthesisOutput(finalText, targetType, rawIdea);
-
-    if (user?.id) {
-      afterResponse(recordExecutionTrace({
-        userId: user.id,
-        nodeOrigin: 'Wizard.synthesize',
-        modelTarget: effectiveModel,
-        tokensUsed: tokensForTrace(totalUsage, Math.max(500, Math.round(finalText.length / 3.5))),
-        latencyMs: Date.now() - startTime,
-        status: 'success',
-      }));
+    if (!finalValidation.isValid) {
+      // Only the kinds of issues: their text could repeat the document
+      console.warn(`[Synthesize] The document has open issues (${[...new Set(finalValidation.issues.map((i) => i.type))].join(', ')}).`);
     }
+    recordUsage(effectiveModel, totalUsage, finalText);
+    logAiRequest({ route: 'ai/synthesize', requestId, outcome: 'success', latencyMs: Date.now() - startTime, model: effectiveModel, ...(wantsStream ? { stream: true } : {}), ...(truncated ? { truncated: true } : {}), ...usageFields(totalUsage) });
 
-    logAiRequest({ route: 'ai/synthesize', requestId, outcome: 'success', latencyMs: Date.now() - startTime, model: effectiveModel, ...(finalTruncated ? { truncated: true } : {}), ...usageFields(totalUsage) });
+    const validation = finalValidation.isValid && !truncated ? 'passed' : 'warning';
+    if (wantsStream) {
+      const flagged = [...validatePromptAgainstForbiddenTerms(finalText, profile.id).foundTerms, ...finalValidation.forbiddenTermsFound];
+      send({
+        done: true,
+        modelTarget: effectiveModel,
+        latencyMs: Date.now() - startTime,
+        profileId: profile.id,
+        validation: flagged.length ? 'warning' : validation,
+        flaggedTerms: Array.from(new Set(flagged)),
+        missingSections: finalValidation.missingSections,
+        promptText: finalText.trim(),
+        // Only present when the answer was cut off at the output limit
+        ...(truncated ? { truncated: true, message: cutOffMessage(stopReason) } : {}),
+      });
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
     return res.status(200).json({
       promptText: finalText.trim(),
       modelTarget: effectiveModel,
       latencyMs: Date.now() - startTime,
       // Only present when the answer was cut off at the output limit
-      ...(finalTruncated ? { truncated: true } : {}),
+      ...(truncated ? { truncated: true } : {}),
       useCaseProfile: {
         id: profile.id,
         name: profile.name,
         temperature: profile.temperature,
-        validation: finalValidation.isValid && !finalTruncated ? 'passed' : 'warning',
+        validation,
         flaggedTerms: finalValidation.forbiddenTermsFound,
         missingSections: finalValidation.missingSections,
       },
@@ -358,6 +329,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!answered) await releaseQuota(quota);
       afterResponse(recordAiFailureTrace({ userId: user?.id, nodeOrigin: 'Wizard.synthesize', err, latencyMs: Date.now() - startTime }));
       console.error('[Synthesize] Error:', err);
+    } else if (answered) {
+      // They left while the finished document was checked: the first call was still used
+      recordUsage(answered.model, answered.usage, answered.text);
     }
     logAiRequest({ route: 'ai/synthesize', requestId, outcome, latencyMs: Date.now() - startTime, code: err?.code, stream: wantsStream });
     // Clients that asked for a stream get other failures as an event, as before
