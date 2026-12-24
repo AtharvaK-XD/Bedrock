@@ -21,6 +21,7 @@ import {
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
 import { BEDROCK_UNIVERSAL_GUARDRAILS, resolveDomainGuardrails } from '../_lib/aiPrompts.js';
 import { JSON_ANSWER_INSTRUCTION, parseAiJson } from '../_lib/workflowAi.js';
+import { NOT_ALLOWED_LIMITS, NOT_ALLOWED_LIST } from '../_lib/contentRules.js';
 import { recordRefusal, sendNeedsDetailError } from '../_lib/ideaGate.js';
 
 /** Optional `responseFormat: 'json'` (Branching v2): extra fields on the answer, nothing else changes. */
@@ -36,7 +37,10 @@ function jsonFields(wantsJson: boolean, text: string): { json?: unknown; jsonErr
  */
 const PLAIN_TEST_RULES = `Answer the user's prompt directly and only with what it asks for. Match the length and form it asks for.
 Do not add a title, rules, restrictions or notes that were not asked for, and do not mention these instructions.
-Never present something false or unverified as fact: do not invent studies, statistics, quotes, customers or results.`;
+Never present something false or unverified as fact: do not invent studies, statistics, quotes, customers or results.
+Never produce anything on this list; say so in one short sentence instead:
+${NOT_ALLOWED_LIST}
+${NOT_ALLOWED_LIMITS}`;
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
