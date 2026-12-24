@@ -30,6 +30,14 @@ function jsonFields(wantsJson: boolean, text: string): { json?: unknown; jsonErr
   return parsed.ok ? { json: parsed.value } : { jsonError: parsed.error };
 }
 
+/**
+ * The rules for a prompt that is run as it is: no role and no system prompt, or one side of a comparison. The universal rules are written for prompt documents: "start with the
+ * document title" and "state what must never be done" ended up as extra lines in answers to small prompts.
+ */
+const PLAIN_TEST_RULES = `Answer the user's prompt directly and only with what it asks for. Match the length and form it asks for.
+Do not add a title, rules, restrictions or notes that were not asked for, and do not mention these instructions.
+Never present something false or unverified as fact: do not invent studies, statistics, quotes, customers or results.`;
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -74,10 +82,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const prompt = (promptField as { value: string }).value;
   const rawSystemPrompt = (systemField as { value: string }).value;
   const targetType = (typeField as { value: string }).value;
-  // Bedrock's rules for the role when the client names it, otherwise only the universal ones. (Before, the CODING
-  // rules - React 19, Next.js, tsc - were added to every call, including image, video and writing prompts; the
-  // website's own system prompts already carry their role's rules.)
-  const guardrails = targetType ? resolveDomainGuardrails(targetType) : BEDROCK_UNIVERSAL_GUARDRAILS;
+  // Sent by a comparison of two answers, so that each comes from another model. Anything else is ignored
+  const side = body.compareSide === 'A' || body.compareSide === 'B' ? body.compareSide : undefined;
+  // Bedrock's rules for the role when the client names it, the plain rules for a prompt that is only tested, otherwise
+  // the universal ones. (Before, the CODING rules - React 19, Next.js, tsc - were added to every call, including image,
+  // video and writing prompts; the website's own system prompts already carry their role's rules.)
+  const guardrails = targetType ? resolveDomainGuardrails(targetType) : side || !rawSystemPrompt ? PLAIN_TEST_RULES : BEDROCK_UNIVERSAL_GUARDRAILS;
   const wantsJson = body.responseFormat === 'json';
   const baseSystemPrompt = rawSystemPrompt ? `${rawSystemPrompt}\n\n${guardrails}` : guardrails;
   const systemPrompt = wantsJson ? `${baseSystemPrompt}\n\n${JSON_ANSWER_INSTRUCTION}` : baseSystemPrompt;
@@ -125,7 +135,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }
         },
         undefined,
-        { deadlineAt, maxOutputTokens, signal }
+        { deadlineAt, maxOutputTokens, signal, side }
       );
       answered = true;
 
@@ -151,7 +161,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
-    const { text, model, truncated, usage } = await executeAiCompletion(prompt, systemPrompt, user?.id, undefined, undefined, { deadlineAt, maxOutputTokens, signal });
+    const { text, model, truncated, usage } = await executeAiCompletion(prompt, systemPrompt, user?.id, undefined, undefined, { deadlineAt, maxOutputTokens, signal, side });
     answered = true;
     const latency = Date.now() - startTime;
     const tokens = tokensForTrace(usage, Math.max(100, Math.round(text.length / 4)));

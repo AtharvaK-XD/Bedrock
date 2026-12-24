@@ -81,7 +81,7 @@ export function checkPromptInjection(text: string, userId?: string, ipAddress?: 
   return true;
 }
 
-const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+export const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 
 /**
  * Server-side AI usage quotas (rolling 5-hour window).
@@ -97,12 +97,12 @@ const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
  */
 export type QuotaBucket = 'generation' | 'assist';
 
-const QUOTA_LIMITS: Record<QuotaBucket, { free: number; paid: number }> = {
+export const QUOTA_LIMITS: Record<QuotaBucket, { free: number; paid: number }> = {
   generation: { free: 10, paid: 500 },
   assist: { free: 100, paid: 1000 },
 };
 
-const QUOTA_EVENT: Record<QuotaBucket, string> = {
+export const QUOTA_EVENT: Record<QuotaBucket, string> = {
   generation: 'AI_QUOTA_GENERATION',
   assist: 'AI_QUOTA_ASSIST',
 };

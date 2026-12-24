@@ -452,6 +452,7 @@ export function RefinementInput({ onSubmit, className }: RefinementInputProps) {
 
       {!isDesktopApp() && (
         <UpgradeModal
+          isModel
           isOpen={upgradeModal.isOpen}
           onClose={() => {
             setUpgradeModal({ isOpen: false });

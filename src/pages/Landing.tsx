@@ -1,7 +1,7 @@
 import { useState, lazy, Suspense, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AuthCard } from '../components/auth/AuthCard';
-import { Shield, Cpu, Layout, Layers, Database, Globe, Plus } from 'lucide-react';
+import { Shield, Cpu, Layout, Layers, Database, Globe, Plus, Smartphone } from 'lucide-react';
 import { AppleLogo, WindowsLogo } from '../components/ui/ModelLogos';
 import { PageTransition } from '../components/layout/PageTransition';
 // three.js is large, so the 3D background loads after the page is usable.
@@ -55,7 +55,7 @@ const FAQS = [
   },
   {
     q: "Which operating systems and platforms are supported?",
-    a: "Bedrock is available as a native desktop application for Windows (.exe with automated background updates), macOS (.dmg for Apple Silicon and Intel), and directly in your browser as a responsive web app."
+    a: "Bedrock is available as a native desktop application for Windows (.exe with automated background updates), macOS (.dmg for Apple Silicon and Intel), as an app for Android phones, and directly in your browser as a responsive web app."
   }
 ];
 
@@ -276,6 +276,15 @@ export default function Landing() {
                   </a>
                   <span className="text-xs text-gray-500 font-light">(Beta Version)</span>
                 </div>
+
+                <Link
+                  to="/download"
+                  data-cursor="hover"
+                  className="inline-flex items-center justify-center gap-3 px-6 sm:px-8 py-4 rounded-full text-sm sm:text-base font-semibold text-white bg-white/5 border border-white/20 hover:bg-white/10 hover:border-white/40 transition-all duration-200"
+                >
+                  <Smartphone className="w-5 h-5 shrink-0" />
+                  Download Bedrock mobile app for free
+                </Link>
               </div>
             </div>
 
@@ -524,6 +533,14 @@ export default function Landing() {
               Download for Mac (.dmg)
             </a>
           </div>
+          <Link
+            to="/download"
+            data-cursor="hover"
+            className="mt-6 inline-flex items-center justify-center gap-3 px-6 sm:px-8 py-4 rounded-full text-sm sm:text-base font-semibold text-white bg-white/5 border border-white/20 hover:bg-white/10 hover:border-white/40 transition-all duration-200"
+          >
+            <Smartphone className="w-5 h-5 shrink-0" />
+            Download Bedrock mobile app for free
+          </Link>
         </section>
 
         {/* Transparent FAQs (Floating Directly Over 3D Canvas) */}

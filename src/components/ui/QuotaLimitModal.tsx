@@ -130,7 +130,7 @@ export function QuotaLimitModal({
                 className="flex-1 flex items-center justify-center gap-2 py-3 px-4 bg-copper-500 hover:bg-copper-600 text-white rounded-xl font-semibold text-sm shadow-lg shadow-copper-500/20 transition-all active:scale-[0.98]"
               >
                 <Zap className="w-4 h-4" />
-                Upgrade for Unlimited
+                Upgrade for Higher Limits
                 <ArrowRight className="w-4 h-4 ml-1" />
               </button>
               <button

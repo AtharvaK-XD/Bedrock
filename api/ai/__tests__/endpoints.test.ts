@@ -385,6 +385,19 @@ describe('AI endpoints', () => {
         expect(sys(1)).not.toContain('MANDATORY CODING RUNTIME');
       });
 
+      it('a prompt that is only tested gets no document rules, and a comparison says which side it is', async () => {
+        executeAiCompletion.mockResolvedValue({ text: 'answer', model: 'm' });
+        signIn();
+        const before = executeAiCompletion.mock.calls.length;
+        await testEndpoint(mockReq({ prompt: 'one tagline for a plant app' }), mockRes());
+        await testEndpoint(mockReq({ prompt: 'a', systemPrompt: 'Be brief.', compareSide: 'B' }), mockRes());
+        await testEndpoint(mockReq({ prompt: 'a', compareSide: { $gt: '' } }), mockRes());
+        const call = (i: number) => executeAiCompletion.mock.calls[before + i];
+        for (const i of [0, 1, 2]) expect(call(i)[1]).not.toMatch(/GUARDRAILS|NEVER do|document title/);
+        expect(call(1)[1]).toContain('Be brief.');
+        expect([0, 1, 2].map((i) => call(i)[5].side)).toEqual([undefined, 'B', undefined]);
+      });
+
       it('refine uses the rules of the document it refines, read from the document when the client sends no role', async () => {
         executeAiCompletion.mockResolvedValue({ text: '<summary>calmer</summary>\n<updated_prompt>\n# Poster\nA calmer poster.\n</updated_prompt>', model: 'm' });
         signIn();
