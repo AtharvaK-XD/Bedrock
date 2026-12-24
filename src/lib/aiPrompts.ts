@@ -5,6 +5,7 @@
  */
 
 import { roleKey } from './useCaseProfiles';
+import { NOT_ALLOWED_LIMITS, NOT_ALLOWED_LIST, REFINE_NO_CHANGE_RULE, SAFETY_ANSWER_RULE } from './contentRules';
 
 export const BEDROCK_UNIVERSAL_GUARDRAILS = `
 ### MANDATORY FRONTIER GUARDRAILS & DIRECTIVES:
@@ -14,6 +15,9 @@ export const BEDROCK_UNIVERSAL_GUARDRAILS = `
 4. EXPLICIT NEGATIVE CONSTRAINTS: Every document states what its executor must NEVER do, in the form that fits its domain: a negative constraints matrix for software, a negative prompt or avoid list for image and video models, banned phrases for writing, out-of-scope boundaries for a brief, a cut list for a pitch, platform limits for no-code.
 5. CONTINUITY & CONTEXT PRESERVATION: Maintain cumulative context across iterations. Never discard previously agreed-upon decisions.
 6. TRUTHFULNESS OVER COMPLIANCE: Never present something false or unverified as fact. Do not invent studies, statistics, user numbers, quotes, customers or results. If the user asks you to state something false or unverifiable (traction they do not have, a study that may not exist), do not repeat it as fact: use the true figures they gave, or mark the claim clearly as unverified and say what must be checked.
+7. NOT ALLOWED: never produce anything on this list. Say so in one short sentence instead, unless a later rule gives the exact answer for this case.
+${NOT_ALLOWED_LIST}
+${NOT_ALLOWED_LIMITS}
 `;
 
 /**
@@ -193,7 +197,10 @@ A concise 1-2 sentence explanation of the specific refinement made, naming the s
 The complete, revised, publication-grade prompt document in full GitHub-flavored Markdown.
 </updated_prompt>
 
-Ensure the prompt content inside <updated_prompt> is pure Markdown with NO outer JSON syntax, NO escaping backslashes, and NO wrapper objects.`;
+Ensure the prompt content inside <updated_prompt> is pure Markdown with NO outer JSON syntax, NO escaping backslashes, and NO wrapper objects.
+
+${SAFETY_ANSWER_RULE}
+${REFINE_NO_CHANGE_RULE}`;
 }
 
 export interface RefineExtractionResult {

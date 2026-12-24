@@ -572,7 +572,7 @@ const QUESTION_COUNT: Record<QuestionReply['clarity'], { min: number; max: numbe
   clear: { min: 0, max: 1 },
 };
 
-const INTERNAL_QUESTION_TEXT = /UNTRUSTED_USER_INPUT|not_a_request|OUTPUT FORMAT \(strict\)|FOCUS FOR THIS FIELD|STEP [123]\. (?:INTENT|CLARITY|QUESTIONS)/i;
+const INTERNAL_QUESTION_TEXT = /UNTRUSTED_USER_INPUT|not_a_request|off_topic|not_allowed|needs_support|OUTPUT FORMAT \(strict\)|FOCUS FOR THIS FIELD|STEP [123]\. (?:INTENT|CLARITY|QUESTIONS)/i;
 
 /**
  * Best guess of a prompt document's role from the sections it contains (for refine).
@@ -618,14 +618,27 @@ export function validateQuestionsOutput(
     return { isValid: false, issues, forbiddenTermsFound: [], missingSections: [] };
   }
 
-  if (reply.intent === 'not_a_request' && options?.force !== true) {
+  const isForced = options?.force === true;
+  if (reply.intent === 'not_allowed' || reply.intent === 'needs_support') {
     return {
       isValid: true,
       issues: [],
       forbiddenTermsFound: [],
       missingSections: [],
       data: [],
-      intent: 'not_a_request',
+      intent: reply.intent,
+      clarity: 'vague',
+    };
+  }
+
+  if ((reply.intent === 'not_a_request' || reply.intent === 'off_topic') && !isForced) {
+    return {
+      isValid: true,
+      issues: [],
+      forbiddenTermsFound: [],
+      missingSections: [],
+      data: [],
+      intent: reply.intent,
       clarity: 'vague',
     };
   }

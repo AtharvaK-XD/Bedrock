@@ -8,17 +8,19 @@ import ReactMarkdown from 'react-markdown';
 import { useState, useEffect } from 'react';
 import PixelCard from '../components/ui/PixelCard';
 import { EncryptedText } from '../components/ui/encrypted-text';
-import { refinePrompt } from '../lib/api';
+import { refinePrompt, isRefusalError } from '../lib/api';
 import { sanitizeRenderedPrompt } from '../lib/aiPrompts';
 import { PageTransition } from '../components/layout/PageTransition';
 import { cn } from '../lib/utils';
 import { openApiKeyModal } from '../lib/apiKeyEvents';
 import { addPromptToHistory, getStoredGeneratorHistory, type HistoryPromptItem } from '../lib/generatorHistory';
+import { usePromptQuota } from '../lib/usePromptQuota';
 import { recordExecutionTrace } from '../lib/telemetry';
 import { isQuotaCode } from '../lib/quotaErrors';
 import { isDesktopApp } from '../lib/platform';
 import { ExportModal } from '../components/ui/ExportModal';
 import { GeneratorHistorySidebar } from '../components/generator/GeneratorHistorySidebar';
+import { renderSupportMessage } from '../components/generator/needsDetailHelpers';
 
 const TypewriterText = ({ text }: { text: string }) => {
   const words = text.split(' ');
@@ -30,16 +32,18 @@ const TypewriterText = ({ text }: { text: string }) => {
       className="inline"
     >
       {words.map((word, index) => (
-        <motion.span
-          key={index}
-          variants={{
-            hidden: { opacity: 0, filter: 'blur(4px)', y: 2 },
-            visible: { opacity: 1, filter: 'blur(0px)', y: 0, transition: { duration: 0.2, ease: 'easeOut' } }
-          }}
-          className="inline-block mr-[0.25em] align-top"
-        >
-          {word}
-        </motion.span>
+        <span key={index}>
+          <motion.span
+            variants={{
+              hidden: { opacity: 0, filter: 'blur(4px)', y: 2 },
+              visible: { opacity: 1, filter: 'blur(0px)', y: 0, transition: { duration: 0.2, ease: 'easeOut' } }
+            }}
+            className="inline-block align-top"
+          >
+            {word}
+          </motion.span>
+          {index < words.length - 1 ? ' ' : ''}
+        </span>
       ))}
     </motion.div>
   );
@@ -47,6 +51,7 @@ const TypewriterText = ({ text }: { text: string }) => {
 
 export default function Result() {
   const isDesktop = isDesktopApp();
+  const { recordPromptUsage } = usePromptQuota();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -76,7 +81,7 @@ export default function Result() {
     return '';
   });
 
-  const [chatHistory, setChatHistory] = useState<Array<{ role: string; content: string }>>(() => [
+  const [chatHistory, setChatHistory] = useState<Array<{ role: string; content: string; isRefusal?: boolean; reason?: string }>>(() => [
     {
       role: 'user',
       content: location.state?.idea || (getStoredGeneratorHistory().find(h => Boolean(h.promptText))?.ideaText) || 'Initial Project Request',
@@ -224,10 +229,12 @@ export default function Result() {
               <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex justify-start">
                 <div className="flex flex-col gap-4 max-w-[95%]">
                   <div className="text-xs font-mono text-copper-400 font-semibold uppercase tracking-wider">
-                    {idx === 1 ? 'Prompt Synthesized' : 'Prompt Refined'}
+                    {msg.isRefusal ? 'Bedrock' : idx === 1 ? 'Prompt Synthesized' : 'Prompt Refined'}
                   </div>
-                  <div className="text-[15.5px] leading-relaxed text-gray-300">
-                    <TypewriterText text={msg.content || ""} />
+                  <div className={cn('text-[15.5px] leading-relaxed text-gray-300', msg.isRefusal && 'ph-no-capture')}>
+                    {msg.isRefusal && msg.reason === 'needs_support'
+                      ? renderSupportMessage(msg.content || '')
+                      : <TypewriterText text={msg.content || ""} />}
                   </div>
                 </div>
               </motion.div>
@@ -267,6 +274,9 @@ export default function Result() {
               const cleanMarkdown = sanitizeRenderedPrompt(updatedMarkdown);
               setPromptText(cleanMarkdown);
               setChatHistory(prev => [...prev, { role: 'ai', content: summary }]);
+              if (!isDesktop) {
+                recordPromptUsage(1);
+              }
               if (currentIdea || activeHistoryId) {
                 addPromptToHistory({
                   id: activeHistoryId || undefined,
@@ -285,6 +295,13 @@ export default function Result() {
               });
             } catch (err: any) {
               console.error('Refinement failed:', err);
+              if (isRefusalError(err)) {
+                setChatHistory(prev => [
+                  ...prev,
+                  { role: 'ai', content: err.message, isRefusal: true, reason: err?.reason },
+                ]);
+                return;
+              }
               const isKeyError = Boolean(
                 err?.isApiKeyError ||
                 err?.message?.toLowerCase().includes('api key') ||

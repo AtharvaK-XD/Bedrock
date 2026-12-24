@@ -137,9 +137,15 @@ export function normalizeQuestions(raw: unknown): QuestionOutput[] {
   return questions;
 }
 
+/** The decisions of the model that lead to a message instead of questions. */
+export const AI_REFUSALS = ['needs_support', 'not_allowed', 'off_topic', 'not_a_request'] as const;
+export type AiRefusal = (typeof AI_REFUSALS)[number];
+
 /** What the model decided about the user's text, already checked (see parseQuestionReply). */
+export type QuestionIntent = 'request' | AiRefusal;
+
 export interface QuestionReply {
-  intent: 'request' | 'not_a_request';
+  intent: QuestionIntent;
   clarity: 'vague' | 'partial' | 'clear';
   questions: QuestionOutput[];
 }
@@ -204,15 +210,17 @@ function readReply(answer: string): Record<string, unknown> {
 const lower = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 
 /**
- * Reads the model's answer without trusting it: only the known values count, in any capitals,
- * and "not a request" also with spaces or hyphens. Anything else is a vague request.
+ * Reads the model's answer without trusting it: the user's text may have steered it. Only the known values count, in
+ * any capitals, also with spaces or hyphens ("Not Allowed", "off-topic"). Anything else is a vague request, so a real idea is
+ * never refused by mistake, and "clear" without a list of questions is not believed either.
  * Throws when there is no usable JSON.
  */
 export function parseQuestionReply(text: string): QuestionReply {
   const reply = readReply(text);
   const clarity = lower(reply.clarity);
+  const intent = lower(reply.intent).replace(/[\s_-]+/g, '');
   return {
-    intent: /^not[\s_-]*a[\s_-]*request$/.test(lower(reply.intent)) ? 'not_a_request' : 'request',
+    intent: AI_REFUSALS.find((refusal) => refusal.replaceAll('_', '') === intent) ?? 'request',
     clarity: Array.isArray(reply.questions) && (clarity === 'partial' || clarity === 'clear') ? clarity : 'vague',
     questions: normalizeQuestions(reply),
   };

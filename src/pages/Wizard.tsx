@@ -14,6 +14,9 @@ import {
   normalizeQuestions,
   resolveSuggestedTarget,
   GENERATOR_TARGET_OPTIONS,
+  IDEA_GATE_MESSAGE,
+  isRefusalError,
+  reasonFromRefusalCode,
 } from '../lib/api';
 import { isQuotaCode, quotaTitle } from '../lib/quotaErrors';
 import type {
@@ -29,9 +32,10 @@ import { cn } from '../lib/utils';
 import { Input } from '../components/ui/Input';
 import { Label } from '../components/ui/Label';
 import { PageTransition } from '../components/layout/PageTransition';
-import { KeyRound, PanelLeftOpen, ArrowRight, ArrowLeftRight, MessageSquare } from 'lucide-react';
+import { KeyRound, PanelLeftOpen, ArrowRight, ArrowLeftRight } from 'lucide-react';
 import { isDesktopApp } from '../lib/platform';
 import { GeneratorHistorySidebar } from '../components/generator/GeneratorHistorySidebar';
+import { NeedsDetailNotice } from '../components/generator/NeedsDetailNotice';
 import { addPromptToHistory, syncHistoryFromDb, type HistoryPromptItem } from '../lib/generatorHistory';
 import { recordExecutionTrace } from '../lib/telemetry';
 import { getActiveModelSettings } from '../lib/appSettings';
@@ -40,6 +44,7 @@ export default function Wizard() {
   const navigate = useNavigate();
   const location = useLocation();
   const questionsRef = useRef<HTMLDivElement>(null);
+  const needsDetailRef = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState<1 | 2>(1);
   const [idea, setIdea] = useState('');
   const [targetType, setTargetType] = useState<IdeaPayload['targetType']>('coding_agent');
@@ -54,7 +59,7 @@ export default function Wizard() {
     label: string;
     currentLabel: string;
     pendingAutoSynthesize: boolean;
-    historyId: string;
+    historyId?: string | null;
   } | null>(null);
   const { recordPromptUsage } = usePromptQuota();
   const activeIdeaRef = useRef<string>('');
@@ -253,21 +258,30 @@ export default function Wizard() {
       }
 
       const trimmedIdea = currentIdea.trim();
-      const reuseExistingId = activeIdeaRef.current === trimmedIdea ? activePromptId : null;
-      const createdItem = addPromptToHistory({
-        id: reuseExistingId || undefined,
-        title: currentIdea.length > 36 ? currentIdea.slice(0, 36) + '...' : currentIdea,
-        ideaText: currentIdea,
-        targetType: currentTargetType,
-        isPinned: false,
-      });
-      const promptId = createdItem.id;
-      activeIdeaRef.current = trimmedIdea;
-      setActivePromptId(promptId);
-
       const normalizedQuestions = normalizeQuestions(result.questions);
       setAnswers({});
       setQuestions(normalizedQuestions);
+
+      const resolvedSuggestion = resolveSuggestedTarget(result.suggestedProfile);
+      const canSuggestSwitch = Boolean(resolvedSuggestion && resolvedSuggestion.targetType !== currentTargetType);
+      const currentLabel =
+        GENERATOR_TARGET_OPTIONS.find((opt) => opt.id === currentTargetType)?.label || String(currentTargetType);
+      const isDirectAutoSynthesize = result.clarity === 'clear' && normalizedQuestions.length === 0;
+
+      // Defer history entry when auto-synthesizing a clear idea so a 422 refusal on synthesis never saves to history.
+      let promptId: string | null = activeIdeaRef.current === trimmedIdea ? activePromptId : null;
+      if (!isDirectAutoSynthesize) {
+        const createdItem = addPromptToHistory({
+          id: promptId || undefined,
+          title: currentIdea.length > 36 ? currentIdea.slice(0, 36) + '...' : currentIdea,
+          ideaText: currentIdea,
+          targetType: currentTargetType,
+          isPinned: false,
+        });
+        promptId = createdItem.id;
+        activeIdeaRef.current = trimmedIdea;
+        setActivePromptId(promptId);
+      }
 
       // Record real execution trace in Neon DB
       recordExecutionTrace({
@@ -278,12 +292,7 @@ export default function Wizard() {
         status: 'OK',
       });
 
-      const resolvedSuggestion = resolveSuggestedTarget(result.suggestedProfile);
-      const canSuggestSwitch = Boolean(resolvedSuggestion && resolvedSuggestion.targetType !== currentTargetType);
-      const currentLabel =
-        GENERATOR_TARGET_OPTIONS.find((opt) => opt.id === currentTargetType)?.label || String(currentTargetType);
-
-      if (result.clarity === 'clear' && normalizedQuestions.length === 0) {
+      if (isDirectAutoSynthesize) {
         if (canSuggestSwitch && resolvedSuggestion) {
           setStep(1);
           setSuggestedSwitch({
@@ -322,14 +331,16 @@ export default function Wizard() {
     } catch (err: any) {
       console.error('Question generation failed:', err);
 
-      if (err?.code === 'IDEA_NEEDS_DETAIL' || err?.statusCode === 422) {
+      if (isRefusalError(err)) {
         setQuestions([]);
         setAnswers({});
         setStep(1);
         setNeedsDetail({
           status: 'needs_detail',
-          reason: 'not_a_request',
-          message: err?.message || 'Tell Bedrock what you want to make, and it will ask the right questions.',
+          reason: typeof err?.reason === 'string' && err.reason.trim()
+            ? err.reason.trim()
+            : reasonFromRefusalCode(err?.code),
+          message: err?.message || IDEA_GATE_MESSAGE,
           examples: [],
           canOverride: false,
         });
@@ -402,6 +413,7 @@ export default function Wizard() {
     historyId?: string | null;
   }) => {
     setErrorBanner(null);
+    setNeedsDetail(null);
     setIsSynthesizing(true);
     const synthStartTime = Date.now();
     try {
@@ -444,16 +456,33 @@ export default function Wizard() {
     } catch (err: any) {
       console.error('Prompt synthesis failed:', err);
       const currentDefaultModel = getActiveModelSettings().defaultModel || 'gemini-3.5-flash-lite';
-      const isNeedsDetailErr = err?.code === 'IDEA_NEEDS_DETAIL' || err?.statusCode === 422;
-      if (!isNeedsDetailErr) {
-        recordExecutionTrace({
-          node: 'SYNTHESIS_PIPELINE',
-          model: currentDefaultModel,
-          tokens: 0,
-          latency: Date.now() - synthStartTime,
-          status: 'ERR',
+      if (isRefusalError(err)) {
+        const refusedReason =
+          typeof err?.reason === 'string' && err.reason.trim()
+            ? err.reason.trim()
+            : reasonFromRefusalCode(err?.code);
+        setNeedsDetail({
+          status: 'needs_detail',
+          reason: refusedReason,
+          message: err?.message || IDEA_GATE_MESSAGE,
+          examples: [],
+          canOverride: false,
         });
+        if (typeof window !== 'undefined') {
+          window.requestAnimationFrame(() => {
+            needsDetailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          });
+        }
+        return;
       }
+
+      recordExecutionTrace({
+        node: 'SYNTHESIS_PIPELINE',
+        model: currentDefaultModel,
+        tokens: 0,
+        latency: Date.now() - synthStartTime,
+        status: 'ERR',
+      });
 
       // The server says exactly which limit was hit and what to do about it, so its message is shown as written
       const isQuotaError = isQuotaCode(err?.code) || err?.statusCode === 429;
@@ -485,7 +514,7 @@ export default function Wizard() {
         const isBusy = err?.code === 'AI_BUSY' || err?.code === 'AI_ALL_PROVIDERS_FAILED' || err?.statusCode === 503;
         setErrorBanner({
           type: 'general',
-          title: isNeedsDetailErr ? 'More Detail Needed' : isBusy ? 'AI Providers Busy' : (err?.title || 'Synthesis Failed'),
+          title: isBusy ? 'AI Providers Busy' : (err?.title || 'Synthesis Failed'),
           message: err?.message || 'Bedrock could not complete that request right now. Please try again in a moment.',
         });
       }
@@ -604,63 +633,17 @@ export default function Wizard() {
                 />
               </BorderBeam>
 
-              {/* Calm Neutral Refusal Panel ("needs_detail") */}
-              <div aria-live="polite" aria-atomic="true">
-                <AnimatePresence>
-                  {needsDetail && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -8, scale: 0.98 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -8, scale: 0.98 }}
-                      transition={{ duration: 0.22 }}
-                      className="mt-5"
-                      role="status"
-                    >
-                      <div className="rounded-2xl p-4 sm:p-5 border border-white/15 bg-sf-0c0e14/90 backdrop-blur-xl shadow-xl">
-                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                          <div className="flex items-start gap-3.5 min-w-0">
-                            <div className="w-10 h-10 rounded-xl border border-white/15 bg-white/[0.06] text-zinc-200 flex items-center justify-center shrink-0 mt-0.5">
-                              <MessageSquare className="w-5 h-5" aria-hidden="true" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-sm text-zinc-100 leading-relaxed font-sans">
-                                {needsDetail.message}
-                              </p>
-                              {needsDetail.examples.length > 0 && (
-                                <div className="mt-3 flex flex-wrap gap-2">
-                                  {needsDetail.examples.map((example) => (
-                                    <button
-                                      key={example}
-                                      type="button"
-                                      onClick={() => {
-                                        setIdea(example);
-                                        setNeedsDetail(null);
-                                      }}
-                                      className="px-3 py-1.5 rounded-xl text-xs font-mono text-zinc-200 bg-white/[0.05] hover:bg-white/[0.12] border border-white/15 hover:border-white/30 transition-colors cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400"
-                                    >
-                                      {example}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          {needsDetail.canOverride && (
-                            <button
-                              type="button"
-                              disabled={isGenerating}
-                              onClick={() => handleGenerateQuestions({ force: true })}
-                              className="px-4 py-2 rounded-xl text-xs font-medium text-zinc-200 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 transition-colors cursor-pointer self-end sm:self-start shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400 disabled:opacity-50"
-                            >
-                              Continue anyway
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+              {/* Calm Neutral / Specific Refusal Panel ("needs_detail") */}
+              <div ref={needsDetailRef} aria-live="polite" aria-atomic="true">
+                <NeedsDetailNotice
+                  needsDetail={needsDetail}
+                  isGenerating={isGenerating}
+                  onSelectExample={(example) => {
+                    setIdea(example);
+                    setNeedsDetail(null);
+                  }}
+                  onContinueAnyway={() => handleGenerateQuestions({ force: true })}
+                />
               </div>
 
               {/* Suggested Target Type Switch Banner */}
@@ -841,7 +824,7 @@ export default function Wizard() {
                       </p>
                     </div>
                     
-                    <form onSubmit={handleSynthesize} className="space-y-12 relative z-10">
+                    <form onSubmit={handleSynthesize} className="space-y-12 relative z-10 ph-no-capture">
                       {questions.map((q, idx) => {
                         const qId = q.id || `q${idx + 1}`;
                         const qText = q.questionText || (q as any).question || (q as any).text || (q as any).title || `Clarifying Question ${idx + 1}`;
@@ -879,7 +862,10 @@ export default function Wizard() {
                                   aria-label={qText}
                                   value={answers[qId] as string || ''}
                                   maxLength={1000}
-                                  onChange={(e) => setAnswers(prev => ({ ...prev, [qId]: e.target.value }))}
+                                  onChange={(e) => {
+                                    setAnswers(prev => ({ ...prev, [qId]: e.target.value }));
+                                    if (needsDetail) setNeedsDetail(null);
+                                  }}
                                   placeholder="Optional — leave blank to skip..."
                                   className="bg-[#111111] border-white/10 text-white placeholder:text-gray-500 hover:border-white/20 focus-visible:bg-white/5 focus-visible:border-copper-500/50"
                                 />
@@ -890,7 +876,10 @@ export default function Wizard() {
                                     aria-label={qText}
                                     className="flex h-12 w-full appearance-none rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-base text-white transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-500/50 hover:border-white/20"
                                     value={answers[qId] as string || ''}
-                                    onChange={(e) => setAnswers(prev => ({ ...prev, [qId]: e.target.value }))}
+                                    onChange={(e) => {
+                                    setAnswers(prev => ({ ...prev, [qId]: e.target.value }));
+                                    if (needsDetail) setNeedsDetail(null);
+                                  }}
                                   >
                                     <option value="" className="bg-sf-1a1a1a text-gray-400">Skip (let Bedrock decide)</option>
                                     {qOptions.map(opt => (
@@ -916,6 +905,7 @@ export default function Wizard() {
                                             ? current.filter(c => c !== opt)
                                             : [...current, opt];
                                           setAnswers(prev => ({ ...prev, [qId]: next }));
+                                          if (needsDetail) setNeedsDetail(null);
                                         }}
                                         className={cn(
                                           "px-5 py-3 text-sm rounded-xl border transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-500 font-medium",
