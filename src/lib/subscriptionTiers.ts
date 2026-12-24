@@ -1,10 +1,9 @@
 /**
  * Bedrock Subscription Tiers and Feature Access Guard
  *
- * Tier Hierarchy:
- * 1. Free Plan ($0 / ₹0) - 100% Free models (Gemini Flash Lite, Groq Qwen, OpenRouter Free), max 10 prompts/day, 5 DAG nodes, 5 library items.
- * 2. Pro Plan (₹399 / ~$5/mo) - Free models + Fast Frontier (GPT-4o Mini, Claude Haiku, Llama 3.3 70B, Mistral Large), unlimited prompts, 10 DAG nodes, .cursorrules export.
- * 3. Ultimate Plan (₹999 / ~$12-$15/mo) - Everything in Pro + Frontier Flagships (Claude 3.5 Sonnet, GPT-4o, o3-mini, Sonar Pro), 20 DAG nodes, automated evals, priority queue.
+ * Prices: api/_lib/billing.ts and src/lib/pricing. Usage limits: QUOTA_LIMITS in api/_lib/security.ts.
+ * The plans differ in limits only. The server picks the AI model itself and it is the same pool on every plan, so
+ * never promise a model, a faster queue or evals here before the server really gives them to that plan.
  */
 
 import { isDesktopApp } from './platform';
@@ -24,6 +23,16 @@ export interface PlanLimits {
   features: string[];
 }
 
+const PRO_FEATURES = [
+  '500 prompt generations per 5 hours',
+  '1,000 AI assists per 5 hours',
+  '10 DAG canvas pipeline nodes with branching logic',
+  'Up to 100 library prompt templates with tags',
+  '2.5x more AI requests per minute than Free',
+  'Same AI models and export formats as Free',
+];
+
+/** `features` is the text on the pricing page, in the upgrade window and on the billing and profile pages. */
 export const TIER_LIMITS: Record<SubscriptionTier, PlanLimits> = {
   free: {
     name: 'Free Plan',
@@ -36,10 +45,12 @@ export const TIER_LIMITS: Record<SubscriptionTier, PlanLimits> = {
     hasAutomatedEvals: false,
     hasPriorityQueue: false,
     features: [
-      'Gemini 3.5 Flash Lite & Groq GPT-OSS 120B/20B models ($0)',
-      '10 prompt generations per day',
+      '10 prompt generations per 5 hours, up to 50 per week',
+      '100 AI assists per 5 hours (questions, refining, Arena, workflows)',
       '5 DAG canvas pipeline nodes',
       'Up to 5 custom prompt library slots',
+      'All 15 export formats',
+      'AI models picked by Bedrock: GPT-OSS, Gemini Flash & GPT-4o Mini',
     ],
   },
   advanced: {
@@ -52,14 +63,7 @@ export const TIER_LIMITS: Record<SubscriptionTier, PlanLimits> = {
     hasLiveTelemetry: true,
     hasAutomatedEvals: false,
     hasPriorityQueue: true,
-    features: [
-      'Unlimited daily prompt generations ($0 marginal cost)',
-      'Claude Sonnet 5.5, GPT-6.1 Sol, GPT-6 Luna & o3-mini',
-      'DeepSeek R1, Grok 4.7, Llama 3.3 70B & Gemini 3.6 Flash',
-      '10 DAG canvas pipeline nodes with branching logic',
-      'Up to 100 library prompt templates with tags',
-      'Export to .cursorrules and system prompts',
-    ],
+    features: PRO_FEATURES,
   },
   pro: {
     name: 'Pro Plan',
@@ -71,14 +75,7 @@ export const TIER_LIMITS: Record<SubscriptionTier, PlanLimits> = {
     hasLiveTelemetry: true,
     hasAutomatedEvals: false,
     hasPriorityQueue: true,
-    features: [
-      'Unlimited daily prompt generations ($0 marginal cost)',
-      'Claude Sonnet 5.5, GPT-6.1 Sol, GPT-6 Luna & o3-mini',
-      'DeepSeek R1, Grok 4.7, Llama 3.3 70B & Gemini 3.6 Flash',
-      '10 DAG canvas pipeline nodes with branching logic',
-      'Up to 100 library prompt templates with tags',
-      'Export to .cursorrules and system prompts',
-    ],
+    features: PRO_FEATURES,
   },
   ultimate: {
     name: 'Ultimate Plan',
@@ -91,11 +88,12 @@ export const TIER_LIMITS: Record<SubscriptionTier, PlanLimits> = {
     hasAutomatedEvals: true,
     hasPriorityQueue: true,
     features: [
-      'Claude Opus 5.5, GPT-6 Astra & OpenAI o1',
-      'Gemini 4 Argon, Llama 3.1 405B & Sonar Reasoning Pro',
       '20 DAG canvas pipeline nodes',
-      'Automated quality evals & rubric judge',
-      'VIP low-latency queue & lifetime traces',
+      'Unlimited library prompt templates',
+      '500 prompt generations per 5 hours',
+      '1,000 AI assists per 5 hours',
+      '2.5x more AI requests per minute than Free',
+      'Same AI models and export formats as Free',
     ],
   },
 };

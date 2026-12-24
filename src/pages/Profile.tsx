@@ -957,7 +957,7 @@ export default function Profile() {
                           to="/app/pricing"
                           className="w-full py-2.5 px-4 rounded-xl bg-copper-500 hover:bg-copper-600 text-white font-semibold text-xs text-center uppercase tracking-wider transition-all"
                         >
-                          Unlock Unlimited with Pro
+                          Get Higher Limits with Pro
                         </Link>
                       )}
                       <Link
@@ -1401,19 +1401,19 @@ export default function Profile() {
                         <h3 className="text-2xl font-bold font-display text-white">Bedrock Ultimate</h3>
                         <p className="text-xs text-emerald-400 mt-2 font-mono flex items-center gap-1.5">
                           <Check className="w-3.5 h-3.5" />
-                          <span>All Features & Frontier Models Unlocked</span>
+                          <span>All Features Unlocked</span>
                         </p>
-                        <p className="text-xs text-gray-400 mt-2 font-sans">Full unrestricted access to Claude Opus 5.5, GPT-6 Astra, OpenAI o1, Gemini 4 Argon, 20 DAG canvas nodes, and VIP priority execution.</p>
+                        <p className="text-xs text-gray-400 mt-2 font-sans">The biggest workflows, an unlimited library, and the highest usage limits.</p>
                       </div>
 
                       <div className="space-y-2.5 text-xs text-gray-300">
                         <div className="flex items-center gap-2">
                           <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          <span>All Frontier Flagship Models Unlocked</span>
+                          <span>500 Prompt Generations per 5 Hours</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          <span>Automated Quality Evals & Rubric Judge</span>
+                          <span>1,000 AI Assists per 5 Hours</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -1421,7 +1421,7 @@ export default function Profile() {
                         </div>
                         <div className="flex items-center gap-2">
                           <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          <span>VIP Low-Latency Queue & Priority Concurrency</span>
+                          <span>Unlimited Library Templates</span>
                         </div>
                       </div>
                     </div>
@@ -1445,21 +1445,21 @@ export default function Profile() {
                         <p className="text-3xl font-bold text-white mt-2">
                           {planPriceLabel('ultimate')} <span className="text-xs text-gray-400 font-normal">/ 30 days</span>
                         </p>
-                        <p className="text-xs text-gray-400 mt-2 font-sans">Unleash frontier flagship intelligence: Claude Opus 5.5, GPT-6 Astra, and OpenAI o1.</p>
+                        <p className="text-xs text-gray-400 mt-2 font-sans">Bigger workflows and an unlimited library. Usage limits stay the same as in Pro.</p>
                       </div>
 
                       <div className="space-y-2.5 text-xs text-gray-300">
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
-                          <span>Frontier Flagships: Opus 5.5, Astra & o1</span>
+                          <span>Unlimited Library Templates</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
-                          <span>Gemini 4 Argon (1M+ Context Window)</span>
+                          <span>500 Prompt Generations per 5 Hours</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
-                          <span>Automated Evals & Quality Rubrics</span>
+                          <span>1,000 AI Assists per 5 Hours</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
@@ -1495,11 +1495,11 @@ export default function Profile() {
                       <div className="space-y-2.5 text-xs text-gray-300">
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
-                          <span>Unlimited Prompt Generations</span>
+                          <span>500 Prompt Generations per 5 Hours</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
-                          <span>Custom API Key Vault</span>
+                          <span>1,000 AI Assists per 5 Hours</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
@@ -1507,7 +1507,7 @@ export default function Profile() {
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-copper-400 font-bold">—</span>
-                          <span>Priority Execution Concurrency</span>
+                          <span>100 Library Templates</span>
                         </div>
                       </div>
                     </div>

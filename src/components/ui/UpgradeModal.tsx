@@ -4,7 +4,7 @@ import { Lock, Check, X, ArrowRight, Crown } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { isDesktopApp } from '../../lib/platform';
 import { useUserProfile } from '../../lib/useUserProfile';
-import { normalizeTier } from '../../lib/subscriptionTiers';
+import { normalizeTier, TIER_LIMITS } from '../../lib/subscriptionTiers';
 import { useDialogBehavior } from '../../lib/useDialogBehavior';
 
 export interface UpgradeModalProps {
@@ -13,14 +13,17 @@ export interface UpgradeModalProps {
   featureName?: string;
   requiredTier?: 'pro' | 'ultimate';
   reason?: string;
+  /** Opened by choosing a locked AI model. No plan switches the website to that model, so the window says that. */
+  isModel?: boolean;
 }
 
 export function UpgradeModal({
   isOpen,
   onClose,
-  featureName = 'Frontier Intelligence Model',
+  featureName = 'higher limits',
   requiredTier = 'pro',
   reason,
+  isModel = false,
 }: UpgradeModalProps) {
   const navigate = useNavigate();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -37,25 +40,9 @@ export function UpgradeModal({
   const planUsd = isUltimate ? '$50' : '$20';
   const planInr = isUltimate ? '₹4,250' : '₹1,700';
 
-  const proFeatures = [
-    'Unlock Claude Sonnet 5.5 & GPT-6.1 Sol / Luna',
-    'Unlock DeepSeek R1, Grok 4.7 & o3-mini reasoning',
-    'Unlimited prompt generations ($0 marginal cost)',
-    'Up to 10 nodes in Branching DAG visual editor',
-    'One-click export to .cursorrules & system prompts',
-    'Save up to 100 prompts in private Library with search',
-  ];
-
-  const ultimateFeatures = [
-    'Unlock Claude Opus 5.5, GPT-6 Astra & OpenAI o1',
-    'Unlock Gemini 4 Argon (1M+ Context) & Llama 3.1 405B',
-    'Unlock Perplexity Sonar Reasoning Pro search grounding',
-    'Up to 20 nodes in Branching DAG visual pipelines',
-    'Automated Eval Assertions & quality rubric judge',
-    'VIP low-latency queue & lifetime execution traces',
-  ];
-
-  const features = isUltimate ? ultimateFeatures : proFeatures;
+  const features = TIER_LIMITS[requiredTier].features;
+  // Some callers send "Model: X" or "Model X"
+  const modelName = featureName.replace(/^Model:?\s+/, '');
 
   const handleUpgradeClick = () => {
     onClose();
@@ -96,17 +83,23 @@ export function UpgradeModal({
           <div className="flex items-center gap-2 mb-4">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-semibold bg-copper-500/15 border border-copper-500/30 text-copper-300 uppercase tracking-wider">
               {isUltimate ? <Crown className="w-3.5 h-3.5 text-copper-400" /> : <Lock className="w-3.5 h-3.5 text-copper-400" />}
-              <span>{isUltimate ? 'Ultimate Feature' : 'Pro Feature'}</span>
+              <span>{isModel ? 'AI model' : isUltimate ? 'Ultimate Feature' : 'Pro Feature'}</span>
             </span>
           </div>
 
           {/* Title */}
           <h2 className="text-xl sm:text-2xl font-bold font-editorial text-white tracking-tight mb-2">
-            Unlock {featureName}
+            {isModel ? 'Bedrock picks the model here' : `Unlock ${featureName}`}
           </h2>
 
           <p className="text-xs sm:text-sm text-gray-400 mb-6 leading-relaxed">
-            {reason || (
+            {isModel ? (
+              <>
+                On the website, Bedrock picks the AI model on every plan, so upgrading does not switch you to{' '}
+                <strong className="text-white">{modelName}</strong>. To use it, add your own API key in the free desktop app. This is
+                what the {planTitle} adds here:
+              </>
+            ) : reason || (
               <>
                 <strong className="text-white">{featureName}</strong> is reserved for our{' '}
                 <span className="text-copper-300 font-medium">{planTitle}</span> members. Upgrade your plan to get immediate access.

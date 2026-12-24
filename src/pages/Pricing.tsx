@@ -20,7 +20,7 @@ import {
 import { cn } from '../lib/utils';
 import { PageTransition } from '../components/layout/PageTransition';
 import { useUserProfile, syncRemoteUserProfile } from '../lib/useUserProfile';
-import { normalizeTier } from '../lib/subscriptionTiers';
+import { normalizeTier, TIER_LIMITS } from '../lib/subscriptionTiers';
 import { startRazorpayCheckout } from '../lib/razorpay';
 import { getPlanPrice, type BillingCurrency } from '../lib/pricing';
 
@@ -71,27 +71,18 @@ export default function Pricing() {
     {
       name: 'Free',
       slug: 'free',
-      description: 'Zero-cost frontier exploration with core daily limits',
+      description: 'Everything you need to try Bedrock, at no cost',
       price: '0',
       symbol: currency === 'USD' ? '$' : '₹',
       subtext: 'Free forever · No credit card required',
       gstPrice: '0',
       totalPrice: '0',
-      features: [
-        { text: 'Core Gemini 3.5 Flash Lite & Groq GPT-OSS 120B', active: true },
-        { text: '10 prompt generations per day', active: true },
-        { text: '5 DAG canvas pipeline nodes', active: true },
-        { text: 'Up to 5 custom prompt library slots', active: true },
-        { text: 'Local Ollama & OpenRouter Free models', active: true },
-        { text: 'Claude Sonnet 5.5 & GPT-6.1 Sol access', active: false },
-        { text: 'DeepSeek R1 & o3-mini reasoning models', active: false },
-        { text: 'Automated assertion & rubric scoring', active: false },
-      ],
+      features: TIER_LIMITS.free.features.map((text) => ({ text, active: true })),
     },
     {
       name: 'Pro',
       slug: 'pro',
-      description: 'Uncapped prompts, frontier Pro models, and extended DAG architectures',
+      description: 'Much higher limits, bigger workflows and a larger library',
       price: getPlanPrice('pro', currency).base,
       symbol: getPlanPrice('pro', currency).symbol,
       subtext: currency === 'USD' 
@@ -100,22 +91,13 @@ export default function Pricing() {
       gstPrice: getPlanPrice('pro', currency).gst,
       totalPrice: getPlanPrice('pro', currency).total,
       isPopular: true,
-      features: [
-        { text: 'Unlimited daily prompt generations ($0 marginal cost)', active: true, bold: true },
-        { text: 'Claude Sonnet 5.5 & GPT-6.1 Sol / Luna frontier models', active: true, bold: true },
-        { text: 'o3-mini, DeepSeek R1 & Grok 4.7 reasoning', active: true },
-        { text: 'Llama 3.3 70B, Gemini 3.6 Flash & Mistral Large 2411', active: true },
-        { text: '10 DAG canvas pipeline nodes with branching logic', active: true },
-        { text: 'Up to 100 library prompt templates with tags', active: true },
-        { text: 'Export to .cursorrules & production system prompts', active: true },
-        { text: 'Zero queue delays & priority inference dispatch', active: true },
-        { text: 'Claude Opus 5.5, GPT-6 Astra & OpenAI o1 access', active: false },
-      ],
+      // The first two lines are what people buy it for
+      features: TIER_LIMITS.pro.features.map((text, i) => ({ text, active: true, bold: i < 2 })),
     },
     {
       name: 'Ultimate',
       slug: 'ultimate',
-      description: 'State-of-the-art frontier intelligence for principal prompt engineers',
+      description: 'The biggest workflows and an unlimited library, with the usage limits of Pro',
       price: getPlanPrice('ultimate', currency).base,
       symbol: getPlanPrice('ultimate', currency).symbol,
       subtext: currency === 'USD' 
@@ -123,16 +105,8 @@ export default function Pricing() {
         : '₹4,250 · 30-day access pass · No auto-renew · UPI & Cards',
       gstPrice: getPlanPrice('ultimate', currency).gst,
       totalPrice: getPlanPrice('ultimate', currency).total,
-      features: [
-        { text: 'Everything in Pro, plus:', active: true, bold: true },
-        { text: 'Claude Opus 5.5, GPT-6 Astra & OpenAI o1 Flagships', active: true, bold: true },
-        { text: 'Gemini 4 Argon (1M+ Context) & Llama 3.1 405B Giant', active: true, bold: true },
-        { text: 'Perplexity Sonar Reasoning Pro (Chain-of-Thought Search)', active: true },
-        { text: '20 DAG canvas pipeline nodes & infinite canvas branches', active: true },
-        { text: 'Automated assertion evals & quality rubric judge', active: true },
-        { text: 'Unlimited prompt library templates & multi-export formats', active: true },
-        { text: 'VIP low-latency queue & lifetime execution traces', active: true },
-      ],
+      // The first two lines are what people buy it for
+      features: TIER_LIMITS.ultimate.features.map((text, i) => ({ text, active: true, bold: i < 2 })),
     }
   ], [currency]);
 
@@ -271,7 +245,7 @@ export default function Pricing() {
             transition={{ delay: 0.1 }}
             className="text-base sm:text-lg text-gray-400 max-w-xl mx-auto font-light"
           >
-            Predictable flat-rate pricing for high-throughput prompt engineering and multi-agent DAG pipelines.
+            One payment for 30 days of higher limits. Nothing renews by itself.
           </motion.p>
 
           {/* Interactive Currency Switcher */}
@@ -349,11 +323,11 @@ export default function Pricing() {
           )}
         </AnimatePresence>
 
-        {/* 24-Hour Plan Provisioning & Activation Notification */}
+        {/* When the plan starts */}
         <div className="max-w-4xl mx-auto mb-8 p-4 rounded-2xl bg-copper-500/10 border border-copper-500/25 text-copper-200 text-xs font-mono flex items-start sm:items-center gap-3.5 shadow-lg backdrop-blur-md">
           <Clock className="w-5 h-5 text-copper-400 shrink-0 mt-0.5 sm:mt-0" />
           <p className="leading-relaxed font-sans">
-            <strong className="text-white font-mono uppercase tracking-wider">24-Hour Activation Window:</strong> When upgrading to Pro or Ultimate, high-throughput dedicated model API keys and workspace quotas are provisioned and <strong>fully active within 24 hours</strong> of checkout.
+            <strong className="text-white font-mono uppercase tracking-wider">24-Hour Activation Window:</strong> Pro and Ultimate usually start right after the payment. In rare cases it takes longer, but your plan is <strong>active within 24 hours</strong>. If it is not, email {SUPPORT_EMAIL}.
           </p>
         </div>
 
@@ -530,10 +504,10 @@ export default function Pricing() {
                   <div className="p-4 rounded-2xl bg-copper-500/15 border border-copper-500/30 text-copper-300 text-xs font-mono max-w-sm text-left space-y-1.5 shadow-md">
                     <div className="flex items-center gap-2 font-bold text-white">
                       <Clock className="w-4 h-4 text-copper-400 shrink-0" />
-                      <span>24-Hour Provisioning Window</span>
+                      <span>24-Hour Activation Window</span>
                     </div>
                     <p className="text-[11px] text-zinc-300 leading-relaxed font-sans">
-                      Your payment receipt is recorded. High-throughput model API keys and dedicated workspace quotas are being allocated to your account and will be <strong>fully active within 24 hours</strong>.
+                      Your payment is recorded. Your new limits usually work right away, and at the latest <strong>within 24 hours</strong>.
                     </p>
                   </div>
                 </div>
@@ -660,8 +634,8 @@ export default function Pricing() {
 
                   <p className="text-[10px] text-zinc-400 text-center font-mono leading-relaxed">
                     {currency === 'USD' 
-                      ? 'Accepts all International Visa, Mastercard, Amex & Global Cards · Dedicated model access activates within 24 hours'
-                      : 'Supports all Indian UPI Apps (GPay, PhonePe, Paytm), RuPay & Cards · Dedicated model access activates within 24 hours'}
+                      ? 'Accepts all International Visa, Mastercard, Amex & Global Cards · Your plan is active within 24 hours'
+                      : 'Supports all Indian UPI Apps (GPay, PhonePe, Paytm), RuPay & Cards · Your plan is active within 24 hours'}
                   </p>
                 </div>
               ) : null}

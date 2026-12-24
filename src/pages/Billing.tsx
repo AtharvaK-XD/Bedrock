@@ -183,7 +183,7 @@ export default function Billing() {
                       </span>
                     </div>
                     <p className="text-sm text-neutral-400 mt-1 font-sans">
-                      Your access pass has concluded. Renew to instantly unlock unlimited generations and all frontier reasoning models.
+                      Your access pass has concluded. Renew to get your higher limits back.
                     </p>
                   </div>
                 </div>
@@ -252,11 +252,11 @@ export default function Billing() {
                       Your workspace is elevated to <span className="text-white font-medium">{planDisplayName}</span>.
                       {planExpiresAtFormatted 
                         ? ` Active until ${planExpiresAtFormatted} (30 days per payment · no recurring charge).` 
-                        : ' Unlimited prompts and frontier models are fully unlocked.'}
+                        : ' Your higher limits are active.'}
                     </p>
                     <div className="flex items-center gap-2.5 mt-3 p-3 rounded-xl bg-copper-500/10 border border-copper-500/25 text-copper-300 text-xs font-mono">
                       <Clock className="w-4 h-4 text-copper-400 shrink-0" />
-                      <span>Activation Notice: Pro and Ultimate workspace tiers and dedicated model allocations fully activate within 24 hours of payment confirmation.</span>
+                      <span>Activation Notice: Pro and Ultimate limits usually work right after the payment, and at the latest within 24 hours.</span>
                     </div>
                   </div>
                 </div>

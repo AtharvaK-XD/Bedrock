@@ -784,6 +784,7 @@ export default function PromptTester() {
 
       {!isDesktop && (
         <UpgradeModal
+          isModel
           isOpen={upgradeModal.isOpen}
           onClose={() => {
             setUpgradeModal({ isOpen: false });

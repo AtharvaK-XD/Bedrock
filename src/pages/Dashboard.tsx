@@ -195,14 +195,14 @@ export default function Dashboard() {
                         ? "bg-copper-500/15 text-copper-300 border-copper-500/30" 
                         : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
                     )}>
-                      {isFree ? `${sessionLimit} prompts per session` : 'Unlimited generations'}
+                      {isFree ? `${sessionLimit} prompts per session` : `${sessionLimit} prompts per 5 hours`}
                     </span>
                   </div>
                   <p className="text-xs text-zinc-400 mt-1 font-sans">
                     {isFree ? (
                       <span>Session: <strong className="text-white font-mono">{sessionPrompts}/{sessionLimit}</strong> prompts used ({sessionPercent}%). Resets in <strong className="text-copper-300 font-mono">{timeUntilSession}</strong>.</span>
                     ) : (
-                      <span>All frontier models, automated evals, and expanded DAG pipeline nodes unlocked.</span>
+                      <span>Higher usage limits, bigger workflows and more library slots are active.</span>
                     )}
                   </p>
                 </div>
