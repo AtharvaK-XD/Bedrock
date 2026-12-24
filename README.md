@@ -2,14 +2,16 @@
 
 Universal prompt engineering studio, visual orchestration canvas, and multi-model benchmarking environment.
 
-[Website](https://bedrockxai.com) | [Releases](https://github.com/Bedrockxai/Bedrock/releases/latest) | [Contributing](CONTRIBUTING.md) | [Documentation](#table-of-contents)
+[Website](https://bedrockxai.com) | [Android App](https://bedrockxai.com/download) | [Releases](https://github.com/Bedrockxai/Bedrock/releases) | [Contributing](CONTRIBUTING.md) | [Documentation](#table-of-contents)
 
 ---
 
 ## Table of Contents
 
 - [Overview](#overview)
+- [What's New](#whats-new)
 - [Workstation vs. Web Architecture](#workstation-vs-web-architecture)
+- [Bedrock Mobile (Android)](#bedrock-mobile-android)
 - [Core Workspaces](#core-workspaces)
   - [1. Telemetry Dashboard](#1-telemetry-dashboard)
   - [2. Prompt Generator and Refinement Studio](#2-prompt-generator-and-refinement-studio)
@@ -18,12 +20,11 @@ Universal prompt engineering studio, visual orchestration canvas, and multi-mode
   - [5. Prompt Blueprint Library](#5-prompt-blueprint-library)
   - [6. Execution History and Prompt Archive](#6-execution-history-and-prompt-archive)
 - [Universal Dynamic BYOK Model Discovery](#universal-dynamic-byok-model-discovery)
-- [Subscription Tiers & Frontier Model Entitlements](#subscription-tiers--frontier-model-entitlements)
+- [Subscription Tiers & Limits](#subscription-tiers--limits)
 - [15 Production Export Targets](#15-production-export-targets)
 - [System Architecture and Data Flow](#system-architecture-and-data-flow)
 - [Security and Resilience Architecture](#security-and-resilience-architecture)
-- [Latest Release Highlights (v1.4.9)](#latest-release-highlights-v149)
-- [Desktop Releases and Installation](#desktop-releases-and-installation)
+- [Downloads and Installation](#downloads-and-installation)
 - [Getting Started and Local Development](#getting-started-and-local-development)
   - [Prerequisites](#prerequisites)
   - [Installation](#installation)
@@ -47,24 +48,63 @@ Modern AI-assisted software systems require prompt assets that are structurally 
 
 1. **Synthesize**: Convert rough requirements into structured, anti-hallucination prompt blueprints via interactive scoping interviews across specialized deployment archetypes.
 2. **Orchestrate**: Build non-linear AI pipelines across 15 specialized node types—including conditional routers, switch branches, list loops, JSON path extractors, and sandboxed JavaScript—on a visual DAG canvas.
-3. **Benchmark**: Execute identical prompts concurrently across two models in the Arena to compare total latency, Time to First Token (TTFT), throughput (`tok/s`), and speed deltas.
+3. **Benchmark**: Run the same prompt twice side by side in the Arena to compare the answers, total latency, Time to First Token (TTFT), throughput (`tok/s`), and speed deltas.
 4. **Deploy**: Export prompts with detected `{{variable}}` placeholders into 15 production formats across IDE rule files (`.cursorrules`, `CLAUDE.md`, `.windsurfrules`, GitHub Copilot), framework SDKs (Vercel AI SDK, OpenAI, Anthropic, Google Gen AI, LangChain), and API payloads (cURL, JSON, Markdown).
+
+---
+
+## What's New
+
+**December 2026**
+
+- **Bedrock Mobile for Android**: generator, workflows, Arena, library and history on your phone, with the same account and plan as the website. Newest version: **1.2.2**. See [Bedrock Mobile](#bedrock-mobile-android).
+- **Download page**: [bedrockxai.com/download](https://bedrockxai.com/download) always offers the newest phone release. On an Android phone the download starts by itself.
+- **Idea check**: text that is clearly not an idea ("hii", "test", key mashing) no longer uses an AI call or your quota. Bedrock shows example ideas instead. If the AI decides a text is not a request, **Continue anyway** overrules it.
+- **Fewer, better questions**: Bedrock asks only about what is missing. A vague idea gets 3–4 questions, a detailed one gets one or none. Every question can be skipped, and skipped ones are listed under Assumptions.
+- **Arena answers from two models**: the server can now give each side of a comparison a different model. The phone app uses this from version 1.2.2.
+- **Honest endings**: an answer that breaks off or is stopped by a provider is no longer reported as complete, and Bedrock names the model that really answered.
+- **Safer key storage on desktop**: API keys are never written to disk as plain text, and backup files contain only approved entries. This reaches installed apps with the next desktop release.
+
+**Version 1.4.9**
+
+- **Visual Branching Canvas (DAG v2)**: from 8 to **15 node types**, `Build it for me` and `Explain`, Pipeline Doctor, 15 recipes and 4 starter templates, 6 Guided Missions, Cloud Version History (20 snapshots), Run Streaks, and read-only share links.
+- **30-day cloud passes**: USD and INR payments through Razorpay, with receipts by email and payment history.
+- **Production resilience**: enforced CSP, Electron security fuses, 15s database timeouts, 50s AI budgets, and failover between AI providers.
 
 ---
 
 ## Workstation vs. Web Architecture
 
-Bedrock ships as both a native Electron desktop workstation and a cloud-hosted web application sharing 100% workspace parity across all six core views:
+The native Electron desktop workstation and the cloud-hosted web application share the same six core views. The Android app is described [below](#bedrock-mobile-android).
 
 | Dimension | Desktop Workstation (`isDesktopApp() === true`) | Web Application (`isDesktopApp() === false`) |
 | :--- | :--- | :--- |
 | **Runtime Container** | Native Electron 43 (Windows & macOS) | Modern evergreen browsers (React 19 + Vite 8) |
 | **Navigation & Layout** | Fixed left-hand `Sidebar` with full-height workstation views (`h-screen overflow-hidden`) | Floating glassmorphism `Topbar` island with scrolling page views |
 | **Keyboard Navigation** | Global hotkeys `Ctrl+1`–`Ctrl+6` (`Cmd+1`–`Cmd+6` on macOS) | Standard browser navigation and tab shortcuts |
-| **Model Credentials** | 100% BYOK autonomy: user keys execute directly against upstream provider endpoints | Managed server-side AI proxy routes (`/api/ai/*`) |
+| **Model Credentials** | Your own provider keys (BYOK). Arena and Branching calls go from the app to the provider. The Generator asks Bedrock's server first and uses your keys when the server is not available | Managed server-side AI proxy routes (`/api/ai/*`) |
 | **Credential Storage** | OS-backed encryption via Electron `safeStorage` (Windows DPAPI & macOS Keychain in `userData/secure-store.json`) | Zero client API key storage; provider keys live in serverless runtime env only |
 | **Local Inference** | Optional local Ollama runtime (`http://localhost:11434`) configurable in Settings | Cloud-routed serverless inference |
-| **Billing & Quota** | 100% free to use: zero token limits, zero DAG node caps, and zero plan gating | Free tier + 30-day access passes (`Pro` at `$20` / `₹1,700`, `Ultimate` at `$50` / `₹4,250`, no auto-renew) |
+| **Billing & Quota** | Free to use: no DAG node caps, no library caps, and no plan gating | Free tier + 30-day access passes (`Pro` at `$20` / `₹1,700`, `Ultimate` at `$50` / `₹4,250`, no auto-renew) |
+
+---
+
+## Bedrock Mobile (Android)
+
+The phone app turns a rough idea into a finished prompt wherever you are. Prompts, workflows and your plan are the same as on the website.
+
+**Get it:** open [bedrockxai.com/download](https://bedrockxai.com/download) on your phone, or take the APK from [release mobile-v1.2.2](https://github.com/Bedrockxai/Bedrock/releases/tag/mobile-v1.2.2). It is free and needs Android 7 or newer. There is no iPhone app yet; Bedrock works in the iPhone's browser.
+
+- **All main workspaces**: generate and refine prompts, build and run workflows, compare two answers in the Arena, browse the library, and open your history.
+- **Sync with the website**: what you change or delete on one side shows up on the other. If a prompt or workflow was changed in both places, both copies are kept.
+- **Open in another app**: copy a finished prompt and open ChatGPT, Claude, Gemini, Perplexity or Grok to paste it there, or share it as a picture.
+- **Home screen**: a widget that shows how many generations are left, icon shortcuts, and a quick settings button.
+- **Notifications, only if you allow them**: your prompt is ready, you can generate again, your plan ends in 3 days, a new version is out. They never contain what you wrote.
+- **Usage in Account**: what is left of your 5-hour limit, and what you used in the last 7 days.
+- **Update notices**: every installed version from 1.1.0 on tells you when a newer one is available.
+- **Private by design**: data on the phone is stored in an encrypted database, signing out clears widget and notifications, and the app contains no provider keys.
+
+The app needs an internet connection and a Bedrock account. Its source code is not part of this repository.
 
 ---
 
@@ -72,7 +112,7 @@ Bedrock ships as both a native Electron desktop workstation and a cloud-hosted w
 
 ### 1. Telemetry Dashboard
 The operational control room for execution observability and quota tracking.
-- **KPI Metrics**: Real-time tracking of total runs, token usage, p99 and average response latency, success rate (`%`), and active models (aggregated in Neon PostgreSQL via `trace_totals()`).
+- **KPI Metrics**: Real-time tracking of total runs, token usage, p99 and average response latency, success rate (`%`), and active models (aggregated in Neon PostgreSQL).
 - **Live Pipeline Architecture**: Interactive 2D model dispatch topology graph (`NetworkTopology2D`) and Usage Breakdown toggle backed strictly by real user execution traces.
 - **Recent Runs Log & Quick Actions**: Filterable execution log (`All Traces`, `Healthy (OK)`, `Errors`) with one-click CSV export, quick-jump workspace cards, and a 5-hour session quota tracker on Web Free accounts.
 
@@ -86,7 +126,8 @@ The multi-stage synthesis studio converting raw concepts into structured product
   - **Hackathon (`PITCH`)**: 10-second hooks, 2-minute demo scripts, P0 MVP specs, and judging rubric alignment
   - **No-Code (`NOCODE`)**: Visual database schemas, Airtable/Bubble/Webflow relations, and Make/Zapier webhook flows
   - *(Also includes the `Technical & Long-Form Writing` (`DOCS`) profile in backend/library catalogs for engineering essays and post-mortems)*
-- **Scoping Interview**: Analyzes initial ideas (up to 4,000 characters) and asks 3–4 dynamic clarifying questions (`single_select`, `multi_select`, `free_text`) with cross-model schema normalization.
+- **Idea Check**: Greetings, test text and key mashing are recognised before any AI call, so they cost no quota. The answer is a short hint with example ideas for the chosen archetype.
+- **Scoping Interview**: Analyzes initial ideas (up to 4,000 characters), decides how clear they are, and asks up to 4 clarifying questions (`single_select`, `multi_select`, `free_text`) about what is still missing, in the language of the idea. All questions are optional.
 - **Dual-Pane Refinement Studio**: Resizable split-pane conversational refinement chat (with pane swap toggle) paired with a live Markdown blueprint viewer, collapsible web history drawer, and 15-target `ExportModal`.
 
 ### 3. Visual Branching Canvas (DAG v2)
@@ -105,9 +146,10 @@ Graph-based AI workflow orchestration powered by `@xyflow/react` and a determini
 - **Tiered Canvas Capacities**: Web Free (5 nodes), Pro (10 nodes), Ultimate (20 nodes), and Desktop Workstation (unlimited nodes; Sticky Notes never count toward limits).
 
 ### 4. Multi-Model Benchmark Arena
-Comparative evaluation workbench executing identical prompts across two models concurrently.
+Comparative evaluation workbench that runs the same prompt twice at the same time.
 - **Concurrent Duel Dispatch**: Runs Side A and Side B simultaneously with live token streaming, shared optional system directives, and quick benchmark presets (`Code Refactor`, `Security Guardrails`, `API Contract`, `System Persona`).
 - **Real-Time Telemetry & Speed Winner**: Measures total response latency (`ms`), Time to First Token (`TTFT`), generation throughput (`tok/s`), total token count, and displays a speed delta trophy badge (`+Nms faster`).
+- **Which Models Answer**: On desktop, the two models you pick, with your own keys. In the phone app, the server gives each side a different model. On the website the server picks a model for each side, and both can land on the same one.
 
 ### 5. Prompt Blueprint Library
 Curated and customizable prompt repository with dual browsing views.
@@ -132,25 +174,30 @@ In Desktop Workstation mode (`isDesktopApp() === true`), supplying provider API 
 - **OpenRouter**: Comprehensive querying of `/api/v1/models` across frontier and open-weight checkpoints.
 - **Anthropic, OpenAI, Mistral, xAI, DeepSeek, Cohere**: Native model discovery and parameter validation directly against each provider's API.
 
-All discovered models dispatch directly to their native upstream provider endpoints with zero parameter translation or silent model substitution.
+Discovered models are called at their own provider, exactly as chosen. For models from the built-in catalog, **automatic fallback** (on by default, can be switched off in Settings) moves a failed call to another provider you have a key for.
 
 ---
 
-## Subscription Tiers & Frontier Model Entitlements
+## Subscription Tiers & Limits
 
-Bedrock offers unrestricted local BYOK autonomy on Desktop and 30-day cloud access passes on Web (no auto-renew):
+The desktop app is free with your own keys. The website and the phone app share one account and one plan: Free, or a 30-day pass that does not renew by itself.
 
-| Tier | Price | Model Access | DAG Nodes | Quota & Limits | Primary Target |
+| Tier | Price | AI Models | DAG Nodes | AI Usage per 5 Hours | Custom Library Slots |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Desktop Workstation** | **$0.00** | 100% unrestricted BYOK across all providers & optional local Ollama | Unlimited | Zero rate limits, zero telemetry gates, unlimited library slots | Engineers seeking full privacy, local keys, and native OS integration |
-| **Web Free** | **$0.00** | Universal Auto-Router, Gemini 3.5 Flash Lite / Flash-Lite Latest, Gemma 4 26B, Groq GPT-OSS 120B/20B, Qwen 3.8 27B, OpenRouter Free, Nvidia Nemotron Free, Poolside Laguna S 2.1 | Up to 5 nodes | 10 generations / 5h (50/week client tracker), 100 assist calls / 5h, 5 custom library slots | Fast experimentation and prompt synthesis without providing API keys |
-| **Web Pro** | **$20** (`₹1,700`) / 30 days | Claude Sonnet 5.5, Haiku 5.5, 3.7 Sonnet, 3.5 Sonnet/Haiku, GPT-6.1 Sol, GPT-6 Luna, GPT-5.6 Luna, GPT-4o / 4o Mini, o3-mini / o1-mini, DeepSeek R1 / V3 / Coder V2, Grok 4.7 / Latest / 3 / 2, Gemini 2.5 Pro / 3.6 Flash / 2.5 Flash, Mistral Large 2 / 2411 / Codestral / Mixtral 8x22B, Llama 3.3 70B / 3.1 8B, Nvidia Nemotron 70B, Perplexity Sonar / Pro / Huge, Cohere Command R | Up to 10 nodes | Unlimited daily prompts (server fair-use cap: 500 generations & 1,000 assist / 5h; 2,000/week), 100 custom library slots, priority queue | Full-stack developers building agentic workflows and coding assistants |
-| **Web Ultimate** | **$50** (`₹4,250`) / 30 days | Everything in Pro plus Claude Opus 5.5, GPT-6 Astra, OpenAI o1, Gemini 4 Argon (1M+ Context), Llama 3.1 405B Instruct, Perplexity Sonar Reasoning Pro, Cohere Command R+, Microsoft Copilot Pro | Up to 20 nodes | Unlimited daily prompts (server fair-use cap: 500 generations & 1,000 assist / 5h), unlimited library slots, automated rubric evals, VIP queue | Architects and teams evaluating frontier reasoning and complex DAGs |
+| **Desktop Workstation** | **$0** | Your own keys for any supported provider, optional local Ollama | Unlimited | Set by your provider | Unlimited |
+| **Web Free** | **$0** | Managed by Bedrock | Up to 5 | 10 generations, 100 assist calls | 5 |
+| **Web Pro** | **$20** (`₹1,700`) / 30 days | Managed by Bedrock | Up to 10 | 500 generations, 1,000 assist calls | 100 |
+| **Web Ultimate** | **$50** (`₹4,250`) / 30 days | Managed by Bedrock | Up to 20 | 500 generations, 1,000 assist calls | Unlimited |
+
+- A **generation** is one finished prompt. **Assist calls** are questions, refinements, Arena answers and workflow steps, so one Arena comparison uses two.
+- The website also counts prompts per week in the browser: 50 on Free and 2,000 on a paid plan.
+- **Managed by Bedrock** means the server picks the model and moves on to the next one when a provider is busy: GPT-OSS 120B and 20B (Groq), Gemini Flash and Flash Lite (Google), and GPT-4o Mini (OpenRouter). Each result names the model that answered.
+- To use a specific model such as Claude or a larger GPT or Gemini model, use the desktop app with your own key.
 
 ### Billing & Gating Protocol
 - **Razorpay Standard Checkout (USD & INR)**: Supports international cards (`$20` / `$50`) and Indian UPI, Cards, and NetBanking (`₹1,700` / `₹4,250`) as 30-day non-renewing passes (extending active passes by +30 days when renewed early, while preserving active Ultimate access if a Pro pass is purchased). Pricing is enforced strictly on the server with atomic HMAC-SHA256 verification, `order.paid` / `payment.captured` webhook reconciliation, Resend email receipts, and live invoice history (`/app/billing`).
-- **Strict Entitlement Enforcement**: On the web app, gated models and providers display visual lock indicators (`🔒 PRO` or `🔒 ULTIMATE`).
-- **Modal Dismissal Safety Invariant**: Attempting to select a gated model across the Generator, Refinement Studio, or Benchmark Arena opens `UpgradeModal`. Dismissing it (via **`×`**, backdrop click, or `Escape`) automatically resets the selection to **Provider**: `Universal` and **Model**: `Auto-select Best Model` (`auto`).
+- **Plan Limits**: Usage limits are enforced on the server. Reaching a plan limit on the website opens `UpgradeModal`.
+- **Closing the Upgrade Window**: Dismissing `UpgradeModal` (via **`×`**, backdrop click, or `Escape`) resets the model menu to **Provider**: `Universal` and **Model**: `Auto-select Best Model` (`auto`).
 
 ---
 
@@ -184,6 +231,7 @@ Bedrock compiles synthesized prompts (with automatic `{{variable}}` detection) i
 flowchart TD
     subgraph Client ["Client Presentation Layer"]
         Desktop["Desktop Workstation (Electron 43)\n- Sidebar navigation (Ctrl/Cmd+1 to 6)\n- OS safeStorage (DPAPI / Keychain)\n- Direct BYOK Model Execution"]
+        Mobile["Bedrock Mobile (Android)\n- Same account and plan as the web\n- Encrypted local database"]
         Web["Web Application (React 19 + Vite 8)\n- Floating Topbar navigation\n- Clerk Authentication + Enforced CSP\n- Razorpay Checkout & Serverless Proxy"]
     end
 
@@ -199,9 +247,9 @@ flowchart TD
     end
 
     subgraph Providers ["AI Providers"]
-        P_Google["Google Gemini (2.5 Flash / Flash Lite)"]
+        P_Google["Google Gemini (Flash / Flash Lite)"]
         P_Groq["Groq LPUs (GPT-OSS 120B / 20B)"]
-        P_OpenRouter["OpenRouter (GPT-4o Mini / Frontier)"]
+        P_OpenRouter["OpenRouter (GPT-4o Mini)"]
         P_Direct["Direct BYOK (Anthropic / OpenAI / Mistral / xAI / DeepSeek / Perplexity / Cohere)"]
         P_Local["Local Ollama (Optional Desktop)"]
     end
@@ -211,6 +259,7 @@ flowchart TD
     Desktop -- "Sync & Ticket Auth" --> Gateway
 
     Web -- "Authenticated Requests" --> Gateway
+    Mobile -- "Authenticated Requests" --> Gateway
     Gateway --> WAF --> Auth --> Router
     Router <--> Redis
     Router <--> Neon
@@ -223,8 +272,8 @@ flowchart TD
 
 Bedrock enforces defense-in-depth controls across OS, browser, serverless gateway, and database layers:
 
-1. **Hardware-Backed Desktop Keystore & Electron Hardening**:
-   - Desktop API keys are encrypted via Electron `safeStorage` (Windows DPAPI `CryptProtectData` and macOS Keychain Services) in `userData/secure-store.json`.
+1. **OS-Encrypted Desktop Keystore & Electron Hardening**:
+   - Desktop API keys are encrypted via Electron `safeStorage` (Windows DPAPI `CryptProtectData` and macOS Keychain Services) in `userData/secure-store.json`. If encryption fails, keys stay in memory until the app closes and are never written as plain text.
    - Electron fuses disable `runAsNode`, `NODE_OPTIONS`, and `--inspect` flags while enforcing cookie encryption, ASAR integrity validation, strict `127.0.0.1` loopback binding, exact auth-host popups, and `contextIsolation` + `sandbox: true`.
 2. **Enforced Content Security Policy (CSP) & Header Hardening**:
    - Production web responses enforce strict `Content-Security-Policy` (no `'unsafe-eval'` on app routes), `Strict-Transport-Security`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, restrictive `Permissions-Policy`, and automated CSP violation reporting (`/api/csp-report`).
@@ -238,29 +287,21 @@ Bedrock enforces defense-in-depth controls across OS, browser, serverless gatewa
    - Serverless AI routes compute a 50-second budget from initial HTTP request arrival (staying safely under Vercel's 60-second `maxDuration`), strip `<think>...</think>` blocks from live streams, rotate pooled provider keys on `429`/`5xx`, and log traces post-response via `@vercel/functions` `waitUntil`.
 6. **Identity Verification, Billing Integrity & Secret Scanning**:
    - Clerk `RS256` JWT verification with issuer allowlisting, `azp` origin verification, single-use desktop sign-in tickets, and CSRF origin checks on cookie-authenticated writes.
-   - Vite client leak guard (`viteEnvGuard.ts`), `npm run scan:secrets` across 1,145+ repository files and compiled bundles, plus blocking **Gitleaks v8.18.4** full-history secret scans and `npm audit --audit-level=high` in GitHub Actions CI.
+   - Vite client leak guard (`viteEnvGuard.ts`), `npm run scan:secrets` across the repository and compiled bundles, plus blocking **Gitleaks v8.18.4** full-history secret scans and `npm audit --audit-level=high` in GitHub Actions CI.
 
 ---
 
-## Latest Release Highlights (v1.4.9)
+## Downloads and Installation
 
-- **Visual Branching Canvas (DAG v2)**: Expanded from 8 to **15 specialized node types** (`Switch`, `For Each`, `List Tools`, `Pick from JSON`, `Variable`, `Ask Me`, `Sticky Note` + all 8 core nodes), `Build it for me` & `Explain` AI tools, Pipeline Doctor diagnostics, 15 built-in recipes & 4 starter templates, 6 Guided Missions, Cloud Version History (20 snapshots), Run Streaks, and read-only share links (`/app/branching?shared=<token>`).
-- **30-Day Cloud Passes & Razorpay Live Billing**: Server-authoritative USD (`$20` / `$50`) and INR (`₹1,700` / `₹4,250`) 30-day access passes with atomic HMAC-SHA256 verification, webhook reconciliation, Resend invoice emails, and live payment history.
-- **Tiered Frontier Model Hierarchy**: Full entitlement enforcement across Free, Pro, and Ultimate tiers with lock badges, declared model tier priority, and automatic fallback to `Universal` & `auto` on modal dismissal.
-- **Full Workspace Navigation Parity**: 100% parity between Desktop Sidebar (`Ctrl/Cmd+1`–`6`) and Website Topbar across Dashboard, Generator, Branching, Tester, Library, and History.
-- **Hardened Production Resilience**: Enforced CSP, Electron security fuses, 15s Neon query timeouts, arrival-based 50s AI budgets, multi-key provider pool failover, and 21 applied PostgreSQL migrations.
-- **Desktop Installer & Showcase**: Signed-ready Windows NSIS installer (`Bedrock Setup 1.4.9.exe`) & macOS builds (`.dmg` & `.zip` for Apple Silicon `arm64` & Intel `x64`, e.g. `Bedrock-Mac.dmg`), plus featured community showcase on the landing page.
+Official release files are published on [GitHub Releases](https://github.com/Bedrockxai/Bedrock/releases):
 
----
-
-## Desktop Releases and Installation
-
-Official release binaries are published on GitHub Releases:
+### Android (7 or newer)
+- **Download**: [bedrockxai.com/download](https://bedrockxai.com/download), or [Bedrock-Mobile.apk (v1.2.2)](https://github.com/Bedrockxai/Bedrock/releases/download/mobile-v1.2.2/Bedrock-Mobile.apk)
+- Open the file, allow your browser to install apps if Android asks, and tap **Install**. Later versions install over the old one and keep your data.
 
 ### Windows (10 / 11 64-bit)
-- **Installer**: `Bedrock Setup 1.4.9.exe` (NSIS Installer)
-- **Direct Download**: [Download for Windows](https://github.com/Bedrockxai/Bedrock/releases/latest/download/Bedrock-Setup.exe)
-- Includes customizable installation path, desktop and start menu shortcuts, and automatic updates via `latest.yml`.
+- **Installer**: [Download Bedrock-Setup.exe (v1.4.7)](https://github.com/Bedrockxai/Bedrock/releases/latest/download/Bedrock-Setup.exe)
+- The newest published Windows version is 1.4.7. It includes a customizable installation path, desktop and start menu shortcuts, and automatic updates via `latest.yml`.
 
 ### macOS (Apple Silicon & Intel)
 - **Disk Image**: [Download Bedrock-Mac.dmg (v1.4.9)](https://github.com/Bedrockxai/Bedrock/releases/download/v1.4.9-mac/Bedrock-Mac.dmg)
@@ -369,14 +410,14 @@ npm run electron:build:mac
 
 ## Testing and Verification
 
-Bedrock enforces automated verification across TypeScript (`tsconfig.app.json` and `tsconfig.api.json`), Vitest suites (89 test files), database migrations (in-memory PGlite), security isolation, secret scanning, and CI workflows:
+Bedrock enforces automated verification across TypeScript (`tsconfig.app.json` and `tsconfig.api.json`), Vitest suites (105 test files), database migrations (in-memory PGlite), security isolation, secret scanning, and CI workflows:
 
 ```bash
 # Strict TypeScript checks (Frontend + Serverless API)
 npx tsc -p tsconfig.app.json --noEmit
 npx tsc -p tsconfig.api.json --noEmit
 
-# Run full Vitest suite (89 test files across client, API, DB, and security)
+# Run full Vitest suite (105 test files across client, API, DB, and security)
 npx vitest run
 
 # Run security, CSP, sandbox, and desktop isolation tests
@@ -394,7 +435,7 @@ npm run test:k6:ratelimit
 npm run test:k6:load
 npm run test:k6:wizard
 
-# Scan 1,145+ repository files and dist/ bundles for leaked credentials & check npm advisories
+# Scan the repository and dist/ bundles for leaked credentials & check npm advisories
 npm run scan:secrets
 npm audit --audit-level=high
 

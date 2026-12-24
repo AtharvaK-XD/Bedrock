@@ -696,10 +696,6 @@ CRITICAL REPAIR RULES:
 ${missingSectionsStr}
 4. PUBLICATION-GRADE MARKDOWN: Output strictly in pure GitHub-flavored Markdown. Do NOT wrap in JSON objects, quotes, or codeblocks.`;
 
-  const excerpt = previousOutput.length > 600
-    ? previousOutput.slice(0, 300) + '\n...[trimmed]...\n' + previousOutput.slice(-300)
-    : previousOutput;
-
   const repairUserPrompt = `CRITICAL ARCHITECTURAL REPAIR REQUIRED:
 Target Specification Type: "${targetType}"
 Project Concept: "${userIdea}"
@@ -711,12 +707,12 @@ ${validation.forbiddenTermsFound.length > 0 ? `❌ FORBIDDEN TERMS DETECTED: [${
 
 ${validation.missingSections.length > 0 ? `❌ MISSING REQUIRED SECTIONS:\n${missingSectionsStr}` : ''}
 
-Previous Flawed Attempt Excerpt:
+Your Complete Previous Attempt:
 """
-${excerpt}
+${previousOutput}
 """
 
-Regenerate the entire production-grade prompt document from scratch now.
+Write the entire production-grade prompt document again now. Keep every part of the previous attempt that is right, word for word, and every bracketed fill-in field.
 Resolve ALL violations listed above, include EVERY required blueprint section, remove all forbidden terms, and begin directly with the document title in Markdown.`;
 
   return { repairUserPrompt, repairSystemPrompt };

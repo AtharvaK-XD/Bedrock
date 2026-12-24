@@ -889,6 +889,7 @@ export function RichInput({
 
       {!isDesktopApp() && (
         <UpgradeModal
+          isModel
           isOpen={upgradeModal.isOpen}
           onClose={() => {
             setUpgradeModal({ isOpen: false });

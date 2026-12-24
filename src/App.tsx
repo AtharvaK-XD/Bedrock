@@ -23,6 +23,7 @@ const SettingsPage = lazy(() => import('./pages/Settings'));
 const Profile = lazy(() => import('./pages/Profile'));
 const Privacy = lazy(() => import('./pages/Privacy'));
 const Terms = lazy(() => import('./pages/Terms'));
+const Download = lazy(() => import('./pages/Download'));
 
 function PageLoader() {
   return (
@@ -233,6 +234,7 @@ function AnimatedRoutes() {
         <Route path="/browser-auth-callback" element={<BrowserAuthCallback />} />
         <Route path="/privacy" element={<Suspense fallback={<PageLoader />}><Privacy /></Suspense>} />
         <Route path="/terms" element={<Suspense fallback={<PageLoader />}><Terms /></Suspense>} />
+        <Route path="/download" element={<Suspense fallback={<PageLoader />}><Download /></Suspense>} />
         <Route path="/pricing" element={<Suspense fallback={<PageLoader />}><Pricing /></Suspense>} />
         <Route path="/profile" element={<Navigate to="/app/profile" replace />} />
         

@@ -279,3 +279,22 @@ export async function orderForFailover(
     ...others.filter((p) => !healthyIds.has(p.id)).sort(byQuality),
   ];
 }
+
+/** The two answers of a comparison. Each has its own models, so both can never start on the same one. */
+export type CompareSide = 'A' | 'B';
+const ownModel = (p: ProviderTarget, side: CompareSide) => (p.provider === 'groq') === (side === 'A');
+
+/**
+ * Order in which to try providers for one side of a comparison: the side's own models first, best first. The two sides
+ * run at the same time and do not know of each other, so a fixed split is the only thing that keeps them apart.
+ * Models of the other side come only after those, weakest first, because its best one is probably answering there.
+ */
+export async function orderForSide(candidates: ProviderTarget[], side: CompareSide): Promise<ProviderTarget[]> {
+  const healthyIds = new Set((await filterHealthyProviders(candidates)).map((p) => p.id));
+  const byQuality = (a: ProviderTarget, b: ProviderTarget) => a.priority - b.priority || b.weight - a.weight;
+  const order = [
+    ...candidates.filter((p) => ownModel(p, side)).sort(byQuality),
+    ...candidates.filter((p) => !ownModel(p, side)).sort(byQuality).reverse(),
+  ];
+  return [...order.filter((p) => healthyIds.has(p.id)), ...order.filter((p) => !healthyIds.has(p.id))];
+}

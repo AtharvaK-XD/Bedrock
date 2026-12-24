@@ -38,10 +38,14 @@ export const INPUT_LIMITS = {
   idea: 4_000,
   answerValue: 1_000,
   answers: 30,
+  /** Each line of the corrected "Here is what I understood" (the model writes 200 characters at most) */
+  understanding: 1_000,
   questionText: 1_000,
   questions: 30,
   currentPrompt: 20_000,
   instruction: 2_000,
+  /** `section` of refine: one heading line */
+  sectionHeading: 500,
   testPrompt: 20_000,
   testSystemPrompt: 10_000,
 } as const;

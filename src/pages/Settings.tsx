@@ -1746,6 +1746,7 @@ export default function Settings() {
 
       {!isDesktop && (
         <UpgradeModal
+          isModel
           isOpen={upgradeModal.isOpen}
           onClose={() => setUpgradeModal({ isOpen: false })}
           featureName={upgradeModal.featureName}

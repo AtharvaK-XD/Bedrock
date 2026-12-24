@@ -3198,6 +3198,7 @@ function FlowEditor({ initialWorkflow, onBackToDashboard }: FlowEditorProps) {
 
       {!isDesktopApp() && (
         <UpgradeModal
+          isModel={upgradeModal.featureName?.startsWith('Model ')}
           isOpen={upgradeModal.isOpen}
           onClose={() => setUpgradeModal({ isOpen: false })}
           featureName={upgradeModal.featureName}
