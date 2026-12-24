@@ -1,9 +1,9 @@
-import { getUseCaseProfile } from '../useCaseProfiles.js';
+import { templateForDepth, type Depth } from '../depth.js';
 
 /** A complete document of this type for the tests: the role's own template with simple text in the brackets. */
-export function goodDocument(targetType: string, assumptions = 'None'): string {
-  const template = getUseCaseProfile(targetType).synthesisPrompt;
-  const start = template.indexOf('\n# [', template.indexOf('### MANDATORY STRUCTURAL BLUEPRINT')) + 1;
+export function goodDocument(targetType: string, assumptions = 'None', depth: Depth = 'full'): string {
+  const template = templateForDepth(targetType, depth);
+  const start = template.indexOf('\n# ', template.indexOf('### MANDATORY STRUCTURAL BLUEPRINT')) + 1;
   return template
     .slice(start, template.indexOf('### PRE-FLIGHT'))
     .replace(/\[(?!!)[^\]\n]*\]/g, 'salon')

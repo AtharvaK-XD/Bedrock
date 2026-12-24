@@ -1,5 +1,5 @@
 import { NOT_ALLOWED_LIMITS, NOT_ALLOWED_LIST, readMarker, SAFETY_ANSWER_RULE } from './contentRules.js';
-import { findSection, hasOpenCodeBlock, headingWords, insertSection, replaceSection, splitSections } from './documentSections.js';
+import { findSection, hasOpenCodeBlock, headingText, headingWords, insertSection, replaceSection, splitSections } from './documentSections.js';
 import { sanitizeAndDelimitPrompt } from './security.js';
 import { getUseCaseProfile, roleKey } from './useCaseProfiles.js';
 import { AI_OUTPUT_BUDGET, type TokenUsage } from './ai.js';
@@ -197,6 +197,8 @@ export interface ImproveResult {
   improved: boolean;
   /** What is still open */
   faults: DocumentFault[];
+  /** The document as a whole is unusable (a stub, a leaked wrapper) and no better one was written */
+  broken?: boolean;
   /** The model, only when it wrote a whole new document: one section does not change who wrote the document */
   model?: string;
   /** Tokens of the extra call, also when its text was not used */
@@ -213,12 +215,14 @@ const isBroken = (document: string, idea: string, targetType: string): boolean =
  */
 export async function improveDocument(input: ImproveInput): Promise<ImproveResult> {
   const { document, idea, request, targetType, findFaults } = input;
-  const unchanged = (faults: DocumentFault[], usage?: TokenUsage): ImproveResult => ({ document, improved: false, faults, usage });
+  let broken = false;
+  const unchanged = (faults: DocumentFault[], usage?: TokenUsage): ImproveResult => ({ document, improved: false, faults, usage, ...(broken ? { broken } : {}) });
   let faults: DocumentFault[] = [];
   try {
     faults = findFaults(document);
     if (input.truncated) return unchanged([...faults.filter((f) => f.check !== 'missing_section'), cutOffFault(document)]);
-    const rewrite = isBroken(document, idea, targetType) || needsWholeRewrite(faults);
+    broken = isBroken(document, idea, targetType);
+    const rewrite = broken || needsWholeRewrite(faults);
     const worst = REPAIR_ORDER.flatMap((check) => faults.filter((f) => f.check === check))[0];
     if (!rewrite && !worst) return unchanged(faults);
     if (input.deadlineAt - Date.now() < REPAIR_MIN_REMAINING_MS) {
@@ -274,9 +278,13 @@ async function rewriteDocument(input: ImproveInput, faults: DocumentFault[], dea
     !answer.truncated && !readMarker(answer.text) && !hasOpenCodeBlock(text) && !isBroken(text, idea, targetType) &&
     after.length <= faults.length && validateSynthesisOutput(text, targetType, idea).issues.length < validation.issues.length;
   console.log(`[Quality] New document: ${better ? 'used' : 'not used'}`);
-  return better ? { document: text, improved: true, faults: after, model: answer.model, usage: answer.usage } : { document, improved: false, faults, usage: answer.usage };
+  return better ? { document: text, improved: true, faults: after, model: answer.model, usage: answer.usage } : { document, improved: false, faults, usage: answer.usage, ...(isBroken(document, idea, targetType) ? { broken: true } : {}) };
 }
 
+/** The open faults as clients get them: which check and where, never the user's words. */
+export const publicIssues = (faults: DocumentFault[]): Array<{ check: QualityCheck; section: string; questionId?: string }> =>
+  faults.map(({ check, section, questionId }) => ({ check, section: headingText(section), ...(questionId ? { questionId } : {}) }));
+
 export type QualityStatus = 'passed' | 'improved' | 'needs_attention';
-export const qualityStatus = (result: Pick<ImproveResult, 'improved' | 'faults'>): QualityStatus =>
-  result.faults.length > 0 ? 'needs_attention' : result.improved ? 'improved' : 'passed';
+export const qualityStatus = (result: Pick<ImproveResult, 'improved' | 'faults' | 'broken'>): QualityStatus =>
+  result.faults.length > 0 || result.broken ? 'needs_attention' : result.improved ? 'improved' : 'passed';

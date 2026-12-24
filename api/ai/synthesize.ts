@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { authenticateRequest } from '../_lib/auth.js';
 import { sanitizeAndDelimitPrompt, checkPromptInjection, reserveQuota, releaseQuota, sendQuotaDenied, recordExecutionTrace } from '../_lib/security.js';
@@ -19,14 +20,16 @@ import {
   cutOffMessage,
 } from '../_lib/aiHttp.js';
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
-import { buildSynthesisSystemPrompt, FINAL_INTEGRITY_CHECK } from '../_lib/aiPrompts.js';
-import { getUseCaseProfile, validatePromptAgainstForbiddenTerms } from '../_lib/useCaseProfiles.js';
+import { buildDocumentPrompt, chooseDepth, readDepth } from '../_lib/depth.js';
+import { PROMPT_VERSION } from '../_lib/promptVersion.js';
+import { getUseCaseProfile, roleKey, UNDERSTANDING_FIELDS, validatePromptAgainstForbiddenTerms, type Understanding } from '../_lib/useCaseProfiles.js';
 import { validateSynthesisOutput, sanitizePromptOutput } from '../_lib/validation.js';
-import { improveDocument } from '../_lib/documentRepair.js';
+import { improveDocument, publicIssues, qualityStatus, type QualityStatus } from '../_lib/documentRepair.js';
+import { readAssumptions } from '../_lib/documentSections.js';
 import { checkDocument } from '../_lib/promptChecks.js';
 import { getGroundedFacts } from '../_lib/ragGrounding.js';
 import { recordRefusal, rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
-import { createMarkerGuard, readMarker, SAFETY_ANSWER_RULE } from '../_lib/contentRules.js';
+import { createMarkerGuard, readMarker } from '../_lib/contentRules.js';
 
 type SynthesisAnswer = { questionId: string; value: string | string[] };
 type SynthesisQuestion = { id: string; questionText: string; options?: string[] };
@@ -45,7 +48,7 @@ const asText = (v: unknown): string | null =>
  */
 function readSynthesisInput(body: Record<string, unknown>):
   | { error: string }
-  | { rawIdea: string; targetType: string; answers: SynthesisAnswer[]; questions: SynthesisQuestion[] } {
+  | { rawIdea: string; targetType: string; answers: SynthesisAnswer[]; questions: SynthesisQuestion[]; understanding: Understanding | null } {
   const idea = body.idea && typeof body.idea === 'object' && !Array.isArray(body.idea) ? body.idea : {};
   let ideaField = readTextField(idea, ['rawText', 'ideaText']);
   if ('error' in ideaField) return ideaField;
@@ -92,16 +95,34 @@ function readSynthesisInput(body: Record<string, unknown>):
     questions.push({ id: asText((q as any).id) ?? '', questionText: questionText ?? '', ...(options.length ? { options } : {}) });
   }
 
-  return { rawIdea: ideaField.value, targetType: typeField.value || 'coding-agent', answers, questions };
+  // Sent only when the user corrected something, so an unreadable one is an error and not silently ignored
+  let understanding: Understanding | null = null;
+  if (body.understanding !== undefined && body.understanding !== null) {
+    const raw = body.understanding as Record<string, unknown>;
+    if (typeof raw !== 'object' || Array.isArray(raw)) return { error: 'understanding must be an object with goal, audience and result' };
+    understanding = { goal: null, audience: null, result: null };
+    for (const field of UNDERSTANDING_FIELDS) {
+      const value = raw[field] ?? null;
+      if (value !== null && typeof value !== 'string') return { error: `understanding.${field} must be text or null` };
+      // One line each: it cannot look like another part of the request
+      understanding[field] = value?.replace(/\s+/g, ' ').trim() || null;
+    }
+  }
+
+  return { rawIdea: ideaField.value, targetType: typeField.value || 'coding-agent', answers, questions, understanding };
 }
 
 /** Returns a message for the first over-long input, or null (checked before any quota is reserved). */
 function findInputLimitError(
   rawIdea: string,
   answers: Array<{ questionId: string; value: string | string[] }>,
-  questions: Array<{ id: string; questionText: string }>
+  questions: Array<{ id: string; questionText: string }>,
+  understanding: Understanding | null
 ): string | null {
-  const ideaError = firstLengthError([[rawIdea, INPUT_LIMITS.idea, 'rawIdea']]);
+  const ideaError = firstLengthError([
+    [rawIdea, INPUT_LIMITS.idea, 'rawIdea'],
+    ...UNDERSTANDING_FIELDS.map((f): [string | undefined, number, string] => [understanding?.[f] ?? undefined, INPUT_LIMITS.understanding, `understanding.${f}`]),
+  ]);
   if (ideaError) return ideaError;
 
   if (Array.isArray(answers)) {
@@ -140,6 +161,12 @@ function describeAnswers(answers: SynthesisAnswer[], questions: SynthesisQuestio
   );
 }
 
+/** The summary the user corrected. It ranks above the idea and below the answers. */
+function describeUnderstanding(understanding: Understanding | null): string {
+  const lines = UNDERSTANDING_FIELDS.filter((f) => understanding?.[f]).map((f) => `- ${{ goal: 'Goal', audience: 'Audience', result: 'Result' }[f]}: ${understanding![f]}`);
+  return lines.length ? `\n\nWhat The User Confirmed (where it differs from the Concept, this counts; the answers below count more than both):\n${lines.join('\n')}` : '';
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -163,13 +190,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if ('error' in input) {
     return res.status(400).json({ error: input.error });
   }
-  const { rawIdea, targetType, answers, questions } = input;
+  const { rawIdea, targetType, answers, questions, understanding } = input;
 
   if (!rawIdea) {
     return res.status(400).json({ error: 'rawIdea is required' });
   }
 
-  const limitError = findInputLimitError(rawIdea, answers, questions);
+  const limitError = findInputLimitError(rawIdea, answers, questions, understanding);
   if (limitError) {
     return res.status(400).json({ error: limitError });
   }
@@ -183,7 +210,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (!quota.allowed) return sendQuotaDenied(res, quota);
 
   // Security: Check for prompt injection
-  checkPromptInjection(rawIdea, user?.id, ip);
+  const confirmed = describeUnderstanding(understanding);
+  checkPromptInjection(`${rawIdea}${confirmed}`, user?.id, ip);
 
   // Retrieve active use case profile
   const profile = getUseCaseProfile(targetType);
@@ -191,11 +219,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Construct structured clarification summary
   const clarificationContext = describeAnswers(answers, questions);
 
-  const ragFacts = getGroundedFacts(rawIdea, targetType);
-  const ragSection = ragFacts.groundedFactsBlock ? `\n\n${ragFacts.groundedFactsBlock}` : '';
-  const systemPrompt = `${buildSynthesisSystemPrompt(targetType)}\n\n### USE CASE DIRECTIVE: ${profile.name.toUpperCase()}\n${profile.synthesisPrompt}${ragSection}\n\nForbidden terms and anti-patterns (never use or recommend them in the document; a code term such as "any" means the TypeScript type, not the ordinary word):\n${profile.forbiddenTerms.map(t => `- "${t}"`).join('\n')}\n\n${FINAL_INTEGRITY_CHECK}\n\n${SAFETY_ANSWER_RULE}`;
+  const understood = UNDERSTANDING_FIELDS.map((f) => understanding?.[f]).filter(Boolean).join('\n');
+  const depth = chooseDepth(
+    rawIdea,
+    answers.map((a) => ({ value: a.value, options: questions.find((q) => q.id === a.questionId)?.options })),
+    understood,
+    readDepth(body.depth)
+  );
+  const ragFacts = getGroundedFacts(understood ? `${rawIdea}\n${understood}` : rawIdea, targetType);
+  const systemPrompt = buildDocumentPrompt(targetType, depth, ragFacts.groundedFactsBlock);
 
-  const request = `Concept: ${rawIdea}\nTarget Type: ${profile.name} (${profile.id})${clarificationContext}`;
+  const request = `Concept: ${rawIdea}\nTarget Type: ${profile.name} (${profile.id})${confirmed}${clarificationContext}`;
   const userContent = sanitizeAndDelimitPrompt(request);
 
   const wantsStream = Boolean(body.stream || req.query.stream === 'true' || req.headers.accept?.includes('text/event-stream'));
@@ -205,9 +239,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Stops the paid provider call when the user closes the tab or cancels
   const signal = clientAbortSignal(res);
 
+  // Fixed words for the usage record, no text of the user
+  const labels = (quality: QualityStatus) => ({ type: roleKey(profile.id), depth, promptVersion: PROMPT_VERSION, quality });
+
   // The rule for "not_a_request" (no change to a prompt) is only in the refine prompt, so here it means no document either
   const refuse = (reason: 'not_allowed' | 'needs_support' | 'not_a_request', model?: string, usage?: TokenUsage) => {
-    recordRefusal(reason, { route: 'ai/synthesize', nodeOrigin: 'Wizard.synthesize', requestId, startTime, ip, userId: user?.id, model, usage, stream: wantsStream });
+    recordRefusal(reason, { route: 'ai/synthesize', nodeOrigin: 'Wizard.synthesize', requestId, startTime, ip, userId: user?.id, model, usage, stream: wantsStream, document: labels('passed') });
     return sendNeedsDetailError(res, reason);
   };
   const improve = (document: string, truncated: boolean, onRepair?: () => void) =>
@@ -219,7 +256,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       targetType,
       deadlineAt,
       onRepair,
-      findFaults: (text) => checkDocument(text, { idea: rawIdea, questions, answers, targetType }),
+      findFaults: (text) => checkDocument(text, { idea: rawIdea, understanding: understood, questions, answers, targetType }),
       callAi: (userPrompt, system, options) => executeAiCompletion(userPrompt, system, user?.id, undefined, Math.min(0.2, profile.temperature), { ...options, signal }),
     });
   // Opened as late as possible: a refusal must be an ordinary 422. After a 200, the desktop app would take it for a
@@ -243,7 +280,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Set when the first call has answered: from then on the request was paid for
   let answered: { text: string; model: string; usage?: TokenUsage } | null = null;
   // One usage record per request, with the tokens of all its AI calls
-  const recordUsage = (model: string, usage: TokenUsage | undefined, text: string) => {
+  const recordUsage = (model: string, usage: TokenUsage | undefined, text: string, delivered?: Pick<Parameters<typeof recordExecutionTrace>[0], 'id' | 'document'>) => {
     if (!user?.id) return;
     // Recorded after the answer: the answer never waits on a database write
     afterResponse(recordExecutionTrace({
@@ -253,6 +290,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       tokensUsed: tokensForTrace(usage, Math.max(500, Math.round(text.length / 3.5))),
       latencyMs: Date.now() - startTime,
       status: 'success',
+      ...delivered,
     }));
   };
   try {
@@ -281,7 +319,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // Only the kinds of issues: their text could repeat the document
       console.warn(`[Synthesize] The document has open issues (${[...new Set(finalValidation.issues.map((i) => i.type))].join(', ')}).`);
     }
-    recordUsage(effectiveModel, totalUsage, finalText);
+    // The client can rate the document by this id. The row is written after the answer; without a row a rating is a 404.
+    const generationId = user?.id ? `TRC-${randomUUID()}` : undefined;
+    const status = qualityStatus(improved);
+    recordUsage(effectiveModel, totalUsage, finalText, { id: generationId, document: labels(status) });
+    const contract = {
+      ...(generationId ? { generationId } : {}),
+      promptVersion: PROMPT_VERSION,
+      depth,
+      quality: { status, issues: publicIssues(improved.faults) },
+      assumptions: readAssumptions(finalText),
+    };
     logAiRequest({ route: 'ai/synthesize', requestId, outcome: 'success', latencyMs: Date.now() - startTime, model: effectiveModel, ...(wantsStream ? { stream: true } : {}), ...(truncated ? { truncated: true } : {}), ...usageFields(totalUsage) });
 
     const validation = finalValidation.isValid && !truncated ? 'passed' : 'warning';
@@ -296,6 +344,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         flaggedTerms: Array.from(new Set(flagged)),
         missingSections: finalValidation.missingSections,
         promptText: finalText.trim(),
+        ...contract,
         // Only present when the answer was cut off at the output limit
         ...(truncated ? { truncated: true, message: cutOffMessage(stopReason) } : {}),
       });
@@ -307,6 +356,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       promptText: finalText.trim(),
       modelTarget: effectiveModel,
       latencyMs: Date.now() - startTime,
+      ...contract,
       // Only present when the answer was cut off at the output limit
       ...(truncated ? { truncated: true } : {}),
       useCaseProfile: {

@@ -123,6 +123,29 @@ export function replaceSection(markdown: string, heading: string, newSection: st
   return markdown.slice(0, section.start) + fitted(markdown, newSection) + blankEnd + markdown.slice(section.end);
 }
 
+/** "## 2. Rules" as people read it, and as clients get it: "2. Rules" */
+export const headingText = (heading: string): string => heading.replace(/^\s*#{1,6}\s+/, '').trim();
+
+/**
+ * The section a client names, by its heading line with or without the leading "#". Null when it does not exist or is
+ * not clear which one is meant.
+ */
+export function findNamedSection(markdown: string, name: string): DocumentSection | null {
+  const wanted = name.trim();
+  if (!wanted) return null;
+  const sections = splitSections(markdown);
+  const exact = sections.filter((s) => s.heading === wanted);
+  const found = exact.length ? exact : sections.filter((s) => headingText(s.heading) === wanted);
+  return found.length === 1 && findSection(markdown, found[0].heading) ? found[0] : null;
+}
+
+/** Headings (as clients get them) of the main sections that are new or not the same as before. */
+export function changedSections(before: string, after: string): string[] {
+  const parts = (markdown: string) => splitSections(markdown).filter((s) => s.level <= 2).map((s) => ({ heading: s.heading, text: markdown.slice(s.start, s.end).replace(/\s+/g, ' ').trim() }));
+  const old = new Set(parts(before).map((p) => p.text));
+  return [...new Set(parts(after).filter((p) => !old.has(p.text)).map((p) => headingText(p.heading)))];
+}
+
 /** The words of a heading, without its number and marks. */
 export const headingWords = (heading: string): string =>
   heading

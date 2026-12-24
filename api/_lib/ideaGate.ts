@@ -83,11 +83,12 @@ export function sendNeedsDetailError(res: VercelResponse, reason: NeedsDetailRea
  * Stores and logs a refusal by the AI: a trace for a signed-in user, one log line, and a security event for
  * "not_allowed". Never the text or the kind of harm. That somebody is in a crisis is health information, so
  * "needs_support" must look like an ordinary record of the same place: small talk in the plain question step, an
- * answered request everywhere else. The quota unit stays used, because the AI was called.
+ * answered request everywhere else. For a document that includes its quality labels (`document`): a record without them
+ * would stand out. The quota unit stays used, because the AI was called.
  */
 export function recordRefusal(
   reason: AiRefusal,
-  ctx: { route: string; nodeOrigin: string; requestId: string; startTime: number; ip: string; userId?: string; model?: string; usage?: TokenUsage; stream?: boolean }
+  ctx: { route: string; nodeOrigin: string; requestId: string; startTime: number; ip: string; userId?: string; model?: string; usage?: TokenUsage; stream?: boolean; document?: Parameters<typeof recordExecutionTrace>[0]['document'] }
 ): void {
   const stored = reason !== 'needs_support' ? reason : ctx.nodeOrigin === 'Wizard.generateQuestions' ? 'not_a_request' : 'success';
   const latencyMs = Date.now() - ctx.startTime;
@@ -100,6 +101,7 @@ export function recordRefusal(
         tokensUsed: tokensForTrace(ctx.usage, ctx.nodeOrigin === 'Wizard.synthesize' ? 500 : 400),
         latencyMs,
         status: stored,
+        ...(stored === 'success' && ctx.document ? { document: ctx.document } : {}),
       })
     );
   }
