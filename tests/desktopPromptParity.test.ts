@@ -5,11 +5,19 @@ import * as serverRoles from '../api/_lib/masterRolePrompts';
 import * as serverPrompts from '../api/_lib/aiPrompts';
 import * as serverContentRules from '../api/_lib/contentRules';
 import * as serverQuestionPrompts from '../api/_lib/questionPrompts';
+import * as serverDepth from '../api/_lib/depth';
+import * as serverPromptVersion from '../api/_lib/promptVersion';
+import * as serverSections from '../api/_lib/documentSections';
+import * as serverChecks from '../api/_lib/promptChecks';
 import * as appProfiles from '../src/lib/useCaseProfiles';
 import * as appRoles from '../src/lib/masterRolePrompts';
 import * as appPrompts from '../src/lib/aiPrompts';
 import * as appContentRules from '../src/lib/contentRules';
 import * as appQuestionPrompts from '../src/lib/questionPrompts';
+import * as appDepth from '../src/lib/depth';
+import * as appPromptVersion from '../src/lib/promptVersion';
+import * as appSections from '../src/lib/documentSections';
+import * as appChecks from '../src/lib/promptChecks';
 
 const PROFILES = Object.values(serverProfiles.USE_CASE_PROFILES);
 const IDEAS = ['how was your weekend', 'chess', 'a recipe for lemon cake', 'build me a react todo app', 'a logo for a cafe'];
@@ -39,7 +47,34 @@ describe('the desktop copy of the prompts matches the server', () => {
 
     expect(appPrompts.BEDROCK_UNIVERSAL_GUARDRAILS).toBe(serverPrompts.BEDROCK_UNIVERSAL_GUARDRAILS);
     expect(appPrompts.FINAL_INTEGRITY_CHECK).toBe(serverPrompts.FINAL_INTEGRITY_CHECK);
+    expect(appPrompts.REFINE_SECTION_RULE).toBe(serverPrompts.REFINE_SECTION_RULE);
+    expect(appQuestionPrompts.UNDERSTANDING_RULE).toBe(serverQuestionPrompts.UNDERSTANDING_RULE);
     expect(appProfiles.AI_REFUSALS).toEqual(serverProfiles.AI_REFUSALS);
+    expect(appProfiles.UNDERSTANDING_FIELDS).toEqual(serverProfiles.UNDERSTANDING_FIELDS);
+
+    expect(appPromptVersion.PROMPT_VERSION).toBe(serverPromptVersion.PROMPT_VERSION);
+    expect(appDepth.DEPTHS).toEqual(serverDepth.DEPTHS);
+    expect(appDepth.DEPTH_WORDS).toEqual(serverDepth.DEPTH_WORDS);
+    expect({
+      ...appDepth.LEFT_OUT_WHEN_SHORT,
+      freelancer_brief: appDepth.LEFT_OUT_WHEN_SHORT.freelance_brief,
+    }).toMatchObject(serverDepth.LEFT_OUT_WHEN_SHORT);
+    expect(appDepth.chooseDepth('chess', [], '', 'auto')).toBe(serverDepth.chooseDepth('chess', [], '', 'auto'));
+    expect(appDepth.templateForDepth('coding_agent', 'short')).toBe(serverDepth.templateForDepth('coding_agent', 'short'));
+    expect(appDepth.templateForDepth('coding_agent', 'standard')).toBe(serverDepth.templateForDepth('coding_agent', 'standard'));
+    const appDocPrompt = appDepth.buildDocumentPrompt('coding_agent', 'short');
+    const serverDocPrompt = serverDepth.buildDocumentPrompt('coding_agent', 'short');
+    expect(appDocPrompt.split('Forbidden terms and anti-patterns')[0]).toBe(
+      serverDocPrompt.split('Forbidden terms and anti-patterns')[0]
+    );
+    expect(appDocPrompt).toContain(serverPrompts.FINAL_INTEGRITY_CHECK);
+    expect(appDocPrompt).toContain(serverContentRules.SAFETY_ANSWER_RULE);
+
+    const sampleDoc = '# App\n\n## 1. Overview\nBuild chess.\n\n> **Assumptions:**\n> - PostgreSQL for accounts\n';
+    expect(appSections.splitSections(sampleDoc)).toEqual(serverSections.splitSections(sampleDoc));
+    expect(appSections.readAssumptions(sampleDoc)).toEqual(serverSections.readAssumptions(sampleDoc));
+    const checkInput = { idea: 'chess', questions: [], answers: [], targetType: 'coding_agent' };
+    expect(appChecks.checkDocument(sampleDoc, checkInput)).toEqual(serverChecks.checkDocument(sampleDoc, checkInput));
   });
 });
 

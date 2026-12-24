@@ -1,13 +1,34 @@
 import {
-  FINAL_INTEGRITY_CHECK,
-  buildSynthesisSystemPrompt,
+  REFINE_SECTION_RULE,
   buildRefineSystemPrompt,
   extractRefineResult,
   sanitizeRenderedPrompt,
 } from './aiPrompts';
-import { FORCED_REQUEST_RULE } from './questionPrompts';
-import { SAFETY_ANSWER_RULE } from './contentRules';
-import { getMasterRolePrompt } from './masterRolePrompts';
+import { FORCED_REQUEST_RULE, UNDERSTANDING_RULE } from './questionPrompts';
+import {
+  DEPTHS,
+  chooseDepth,
+  readDepth,
+  buildDocumentPrompt,
+  type Depth,
+} from './depth';
+import {
+  changedSections,
+  findNamedSection,
+  findSection,
+  readAssumptions,
+  replaceSection,
+  type Assumption,
+} from './documentSections';
+import {
+  improveDocument,
+  publicIssues,
+  qualityStatus,
+  readSectionAnswer,
+  type QualityCheck,
+} from './documentRepair';
+import { checkDocument } from './promptChecks';
+import { PROMPT_VERSION } from './promptVersion';
 import { checkIdeaInput, type InputGateReason } from './inputGate';
 import {
   getUseCaseProfile,
@@ -17,11 +38,13 @@ import {
   NEUTRAL_QUESTIONS,
   fallbackQuestionsFor,
   parseQuestionReply,
+  readUnderstanding,
   suggestProfile,
   roleKey,
   type UseCaseProfileId,
   type QuestionReply,
   type QuestionIntent,
+  type Understanding,
 } from './useCaseProfiles';
 import {
   callLLM,
@@ -83,6 +106,7 @@ export {
   NEUTRAL_QUESTIONS,
   fallbackQuestionsFor,
   parseQuestionReply,
+  readUnderstanding,
   validateSynthesisOutput,
   validateQuestionsOutput,
   buildRepairMessage,
@@ -90,7 +114,73 @@ export {
   detectForbiddenTerms,
   isIdeaRequestingCode,
 };
-export type { UseCaseProfileId };
+export type { UseCaseProfileId, Understanding, Depth, Assumption, QualityCheck };
+export { DEPTHS, PROMPT_VERSION, readDepth };
+
+export type DepthChoice = Depth | 'auto';
+
+export type QualityStatus = 'passed' | 'improved' | 'needs_attention';
+
+export interface QualityIssue {
+  check: QualityCheck;
+  section?: string;
+  questionId?: string;
+}
+
+export interface QualityReport {
+  status: QualityStatus;
+  issues: QualityIssue[];
+}
+
+export interface SynthesisResult {
+  promptText: string;
+  generationId?: string;
+  promptVersion?: string;
+  depth?: Depth;
+  quality?: QualityReport;
+  assumptions?: Assumption[];
+  truncated?: boolean;
+  message?: string;
+  missingSections?: string[];
+  flaggedTerms?: string[];
+  modelTarget?: string;
+}
+
+export interface SynthesizeOptions {
+  onToken?: (token: string) => void;
+  onPhase?: (phase: 'checking') => void;
+  understanding?: Understanding;
+  depth?: DepthChoice;
+  confirmRepair?: (info: { section: string; issueCount: number }) => Promise<boolean>;
+  signal?: AbortSignal;
+}
+
+export interface RefineResult {
+  updatedMarkdown: string;
+  summary: string;
+  changedSections?: string[];
+  modelTarget?: string;
+}
+
+export interface RefineOptions {
+  section?: string;
+  targetType?: TargetTypeOption;
+}
+
+export const RATING_REASONS = [
+  'ignored_my_answer',
+  'too_generic',
+  'too_long',
+  'too_short',
+  'wrong_facts',
+  'not_what_i_meant',
+] as const;
+export type RatingReason = (typeof RATING_REASONS)[number];
+
+export interface RatingResponse {
+  ok?: boolean;
+  unavailable?: boolean;
+}
 
 export type TargetTypeOption =
   | 'coding_agent'
@@ -120,6 +210,7 @@ export interface QuestionsSuccessResult {
   clarity: QuestionClarity;
   questions: Question[];
   suggestedProfile?: string;
+  understanding?: Understanding;
 }
 
 export interface NeedsDetailResult {
@@ -1294,11 +1385,13 @@ export const generateQuestions = async (
             typeof data.suggestedProfile === 'string' && data.suggestedProfile.trim()
               ? data.suggestedProfile.trim()
               : undefined;
+          const understanding = readUnderstanding(data.understanding);
           return {
             status: 'questions',
             clarity,
             questions: normalized,
             ...(suggestedProfile ? { suggestedProfile } : {}),
+            ...(understanding ? { understanding } : {}),
           };
         }
       } else if (Array.isArray(data)) {
@@ -1351,6 +1444,7 @@ export const generateQuestions = async (
       const profile = getUseCaseProfile(payload.targetType);
       const systemPrompt = [
         profile.questionPrompt,
+        UNDERSTANDING_RULE,
         options?.force === true ? FORCED_REQUEST_RULE : '',
       ]
         .filter(Boolean)
@@ -1406,6 +1500,7 @@ export const generateQuestions = async (
           clarity,
           questions,
           ...(suggestedProfile ? { suggestedProfile } : {}),
+          ...(reply.understanding ? { understanding: reply.understanding } : {}),
         };
       } catch (err: any) {
         if (err?.isApiKeyError) {
@@ -1442,12 +1537,42 @@ export const generateQuestions = async (
   };
 };
 
-export const synthesizePrompt = async (
+const VALID_QUALITY_STATUSES = new Set<QualityStatus>(['passed', 'improved', 'needs_attention']);
+
+function parseQualityReport(raw: unknown): QualityReport | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.status !== 'string' || !VALID_QUALITY_STATUSES.has(r.status as QualityStatus)) return undefined;
+  const issues: QualityIssue[] = Array.isArray(r.issues)
+    ? r.issues
+        .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object' && typeof (i as any).check === 'string'))
+        .map((i) => ({
+          check: i.check as QualityCheck,
+          ...(typeof i.section === 'string' && i.section.trim() ? { section: i.section.trim() } : {}),
+          ...(typeof i.questionId === 'string' && i.questionId.trim() ? { questionId: i.questionId.trim() } : {}),
+        }))
+    : [];
+  return { status: r.status as QualityStatus, issues };
+}
+
+function parseAssumptionsList(raw: unknown): Assumption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw
+    .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object' && typeof (a as any).text === 'string'))
+    .map((a, idx) => ({
+      id: typeof a.id === 'string' && a.id.trim() ? a.id.trim() : `a${idx + 1}`,
+      text: String(a.text).trim().slice(0, 300),
+    }))
+    .filter((a) => a.text.length > 0);
+}
+
+export const synthesizePromptWithMeta = async (
   idea: IdeaPayload,
   answers: Answer[],
   questions: Question[],
-  onToken?: (token: string) => void
-): Promise<string> => {
+  options?: SynthesizeOptions
+): Promise<SynthesisResult> => {
+  const onToken = options?.onToken;
   const keys = getActiveApiKeys();
   const hasClientKey = Boolean(
     keys.geminiKey || keys.groqKey || keys.openAiKey || keys.openRouterKey || keys.huggingFaceKey
@@ -1465,25 +1590,39 @@ export const synthesizePrompt = async (
       .map((a) => a.questionId),
   ];
 
+  const understoodText = options?.understanding
+    ? [options.understanding.goal, options.understanding.audience, options.understanding.result]
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .join('\n')
+    : '';
+  const understoodBlock = options?.understanding
+    ? [
+        options.understanding.goal ? `- Goal: ${options.understanding.goal}` : '',
+        options.understanding.audience ? `- Audience: ${options.understanding.audience}` : '',
+        options.understanding.result ? `- Result: ${options.understanding.result}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
+
   const givenLines = givenAnswers
     .map((a) => `- ${questions.find((q) => q.id === a.questionId)?.questionText || a.questionId}: ${textOf(a)}`)
     .join('\n');
   const openLines = openQuestions.map((q) => `- ${q}`).join('\n');
   const answersText =
+    (understoodBlock ? `\n\nConfirmed Understanding:\n${understoodBlock}` : '') +
     (givenLines ? `\n\nUser Answers to Clarifications:\n${givenLines}` : '') +
     (openLines ? `\n\nQuestions The User Left Open (decide these and list each under Assumptions):\n${openLines}` : '');
 
   const profile = getUseCaseProfile(idea.targetType);
-  const selectedFormatDirective = getMasterRolePrompt(idea.targetType || profile.id);
-  const systemPrompt = [
-    buildSynthesisSystemPrompt(idea.targetType),
-    selectedFormatDirective,
-    FINAL_INTEGRITY_CHECK,
-    SAFETY_ANSWER_RULE,
-  ]
-    .filter(Boolean)
-    .join('\n\n---\n\n');
-
+  const requestedDepth = options?.depth ? readDepth(options.depth) : 'auto';
+  const chosenDepth = chooseDepth(
+    idea.ideaText,
+    answers.map((a) => ({ value: a.value, options: questions.find((q) => q.id === a.questionId)?.options })),
+    understoodText,
+    requestedDepth
+  );
+  const systemPrompt = buildDocumentPrompt(idea.targetType, chosenDepth);
   const userPrompt = `Concept: ${idea.ideaText}${answersText}`;
 
   let serverError: ApiError | null = null;
@@ -1499,11 +1638,14 @@ export const synthesizePrompt = async (
         ...authHeaders,
         ...(isStreaming ? { Accept: 'text/event-stream' } : {}),
       },
+      signal: options?.signal,
       body: JSON.stringify({
         idea: { ...idea, rawText: rawTextValue },
         answers,
         questions,
         stream: isStreaming,
+        ...(options?.depth ? { depth: options.depth } : {}),
+        ...(options?.understanding ? { understanding: options.understanding } : {}),
       }),
     });
 
@@ -1513,7 +1655,7 @@ export const synthesizePrompt = async (
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let accumulated = '';
-        let finalPromptText = '';
+        let finalEvent: Record<string, any> | null = null;
         let streamFailure: ApiError | null = null;
         let buffer = '';
 
@@ -1535,31 +1677,47 @@ export const synthesizePrompt = async (
             } catch {
               continue; // ignore parse errors on incomplete chunks
             }
-            if (json.token) {
+            if (json.token && onToken) {
               accumulated += json.token;
               onToken(json.token);
             }
-            if (json.done && typeof json.promptText === 'string' && json.promptText.trim()) {
-              finalPromptText = json.promptText;
-              if (json.truncated) {
-                console.warn('[Bedrock Validation] Server indicated streamed response was truncated');
-              }
-              if (json.validation) {
-                console.warn('[Bedrock Validation] Server validation summary:', json.validation);
-              }
+            if (json.phase === 'checking') {
+              options?.onPhase?.('checking');
+            }
+            if (json.done) {
+              finalEvent = json;
             }
             if (json.error || (json.code && !json.done)) {
               streamFailure = buildServerErrorFromPayload(json, json.retryAfterSeconds ? 503 : 500);
             }
           }
         }
+        const finalPromptText =
+          finalEvent && typeof finalEvent.promptText === 'string' && finalEvent.promptText.trim()
+            ? finalEvent.promptText
+            : '';
         const resultText = finalPromptText || accumulated;
         if (resultText && !streamFailure) {
-          const sVal = validateSynthesisOutput(resultText, idea.targetType, idea.ideaText);
-          if (!sVal.isValid) {
-            console.warn(`[Bedrock Validation] Server streaming output validation issues:`, sVal.issues.map((i: ValidationIssue) => i.message));
-          }
-          return sanitizePromptOutput(resultText);
+          const cleanText = sanitizePromptOutput(resultText);
+          const quality = finalEvent ? parseQualityReport(finalEvent.quality) : undefined;
+          const assumptions = finalEvent ? parseAssumptionsList(finalEvent.assumptions) : undefined;
+          const depth =
+            finalEvent && typeof finalEvent.depth === 'string' && (DEPTHS as readonly string[]).includes(finalEvent.depth)
+              ? (finalEvent.depth as Depth)
+              : undefined;
+          return {
+            promptText: cleanText,
+            ...(finalEvent && typeof finalEvent.generationId === 'string' ? { generationId: finalEvent.generationId } : {}),
+            ...(finalEvent && typeof finalEvent.promptVersion === 'string' ? { promptVersion: finalEvent.promptVersion } : {}),
+            ...(depth ? { depth } : {}),
+            ...(quality ? { quality } : {}),
+            ...(assumptions !== undefined ? { assumptions } : {}),
+            ...(finalEvent?.truncated === true ? { truncated: true } : {}),
+            ...(finalEvent && typeof finalEvent.message === 'string' ? { message: finalEvent.message } : {}),
+            ...(finalEvent && Array.isArray(finalEvent.missingSections) ? { missingSections: finalEvent.missingSections.map(String) } : {}),
+            ...(finalEvent && Array.isArray(finalEvent.flaggedTerms) ? { flaggedTerms: finalEvent.flaggedTerms.map(String) } : {}),
+            ...(finalEvent && typeof finalEvent.modelTarget === 'string' ? { modelTarget: finalEvent.modelTarget } : {}),
+          };
         }
         if (streamFailure) {
           serverError = streamFailure;
@@ -1568,11 +1726,27 @@ export const synthesizePrompt = async (
         const data = await response.json();
         const text = data.promptText || data.content || '';
         if (text) {
-          const sVal = validateSynthesisOutput(text, idea.targetType, idea.ideaText);
-          if (!sVal.isValid) {
-            console.warn(`[Bedrock Validation] Server response validation issues:`, sVal.issues.map((i: ValidationIssue) => i.message));
-          }
-          return sanitizePromptOutput(text);
+          const cleanText = sanitizePromptOutput(text);
+          const quality = parseQualityReport(data.quality);
+          const assumptions = parseAssumptionsList(data.assumptions);
+          const depth =
+            typeof data.depth === 'string' && (DEPTHS as readonly string[]).includes(data.depth)
+              ? (data.depth as Depth)
+              : undefined;
+          const profileMeta = data.useCaseProfile && typeof data.useCaseProfile === 'object' ? data.useCaseProfile : undefined;
+          return {
+            promptText: cleanText,
+            ...(typeof data.generationId === 'string' ? { generationId: data.generationId } : {}),
+            ...(typeof data.promptVersion === 'string' ? { promptVersion: data.promptVersion } : {}),
+            ...(depth ? { depth } : {}),
+            ...(quality ? { quality } : {}),
+            ...(assumptions !== undefined ? { assumptions } : {}),
+            ...(data.truncated === true ? { truncated: true } : {}),
+            ...(typeof data.message === 'string' ? { message: data.message } : {}),
+            ...(Array.isArray(profileMeta?.missingSections) ? { missingSections: profileMeta.missingSections.map(String) } : {}),
+            ...(Array.isArray(profileMeta?.flaggedTerms) ? { flaggedTerms: profileMeta.flaggedTerms.map(String) } : {}),
+            ...(typeof data.modelTarget === 'string' ? { modelTarget: data.modelTarget } : {}),
+          };
         }
       }
     } else if (response.status === 429) {
@@ -1585,6 +1759,7 @@ export const synthesizePrompt = async (
     }
   } catch (err: any) {
     if (
+      err?.name === 'AbortError' ||
       err?.code === 'FREE_TIER_QUOTA_EXCEEDED' ||
       err?.statusCode === 429 ||
       isRefusalError(err)
@@ -1611,7 +1786,7 @@ export const synthesizePrompt = async (
         purpose: 'synthesize',
         targetType: idea.targetType,
         userIdea: idea.ideaText,
-        validateAndRetry: true,
+        validateAndRetry: false,
       });
       const markerAfterStream = await streamGuard.finish();
       const matchedMarker =
@@ -1619,11 +1794,70 @@ export const synthesizePrompt = async (
       if (matchedMarker) {
         throw buildMarkerApiError(matchedMarker);
       }
-      const sVal = validateSynthesisOutput(raw, idea.targetType, idea.ideaText);
-      if (!sVal.isValid) {
-        console.warn(`[Bedrock Validation] Client output post-retry validation warnings for ${idea.targetType}:`, sVal.issues.map((i: ValidationIssue) => i.message));
+
+      const initialDoc = sanitizePromptOutput(raw);
+      const localFaults = checkDocument(initialDoc, {
+        idea: idea.ideaText,
+        understanding: understoodText,
+        questions,
+        answers,
+        targetType: idea.targetType,
+      });
+
+      // D6: on desktop BYOK, ask the user before spending one more paid AI call to improve a section.
+      let finalDoc = initialDoc;
+      let status: QualityStatus = localFaults.length === 0 ? 'passed' : 'needs_attention';
+      let remainingFaults = localFaults;
+
+      if (localFaults.length > 0 && options?.confirmRepair) {
+        const wantsRepair = await options.confirmRepair({
+          section: localFaults[0].section,
+          issueCount: localFaults.length,
+        });
+        if (wantsRepair) {
+          options.onPhase?.('checking');
+          const improved = await improveDocument({
+            document: initialDoc,
+            truncated: false,
+            idea: idea.ideaText,
+            request: userPrompt,
+            targetType: idea.targetType,
+            deadlineAt: Date.now() + 45_000,
+            findFaults: (doc) =>
+              checkDocument(doc, {
+                idea: idea.ideaText,
+                understanding: understoodText,
+                questions,
+                answers,
+                targetType: idea.targetType,
+              }),
+            callAi: async (repairUser, repairSystem) => {
+              const text = await callClientAi(repairUser, repairSystem, {
+                temperature: Math.min(0.2, profile.temperature),
+                purpose: 'synthesize',
+                targetType: idea.targetType,
+                userIdea: idea.ideaText,
+                validateAndRetry: false,
+              });
+              return { text, model: 'desktop-byok' };
+            },
+          });
+          finalDoc = improved.document;
+          remainingFaults = improved.faults;
+          status = qualityStatus(improved);
+        }
       }
-      return sanitizePromptOutput(raw);
+
+      return {
+        promptText: finalDoc,
+        promptVersion: PROMPT_VERSION,
+        depth: chosenDepth,
+        quality: {
+          status,
+          issues: publicIssues(remainingFaults),
+        },
+        assumptions: readAssumptions(finalDoc),
+      };
     }
 
     if (serverError) throw serverError;
@@ -1639,16 +1873,29 @@ export const synthesizePrompt = async (
   throw serverUnavailableError();
 };
 
-export const refinePrompt = async (
+export const synthesizePrompt = async (
+  idea: IdeaPayload,
+  answers: Answer[],
+  questions: Question[],
+  onToken?: (token: string) => void
+): Promise<string> => {
+  const res = await synthesizePromptWithMeta(idea, answers, questions, onToken ? { onToken } : undefined);
+  return res.promptText;
+};
+
+export const refinePromptWithMeta = async (
   currentPrompt: string,
   followUp: string,
-  conversationHistory?: Array<{ role: string; content: string }>
-): Promise<{ updatedMarkdown: string; summary: string }> => {
+  conversationHistory?: Array<{ role: string; content: string }>,
+  options?: RefineOptions
+): Promise<RefineResult> => {
   const isDesktop = isDesktopApp();
   const keys = getActiveApiKeys();
   const hasClientKey = Boolean(
     keys.geminiKey || keys.groqKey || keys.openAiKey || keys.openRouterKey || keys.huggingFaceKey
   );
+  const requestedSection = options?.section?.trim() || undefined;
+  const targetType = options?.targetType || undefined;
 
   let serverError: ApiError | null = null;
 
@@ -1658,16 +1905,28 @@ export const refinePrompt = async (
     const response = await fetch('/api/ai/refine', {
       method: 'POST',
       headers: authHeaders,
-      body: JSON.stringify({ currentPrompt, instruction: followUp, conversationHistory }),
+      body: JSON.stringify({
+        currentPrompt,
+        instruction: followUp,
+        conversationHistory,
+        ...(requestedSection ? { section: requestedSection } : {}),
+        ...(targetType ? { targetType } : {}),
+      }),
     });
 
     if (response.ok) {
       const data = await response.json();
       if (data.updatedMarkdown) {
         const extracted = extractRefineResult(data.updatedMarkdown, currentPrompt, followUp);
+        const cleanDoc = sanitizeRenderedPrompt(extracted.updatedMarkdown);
+        const diffSections = Array.isArray(data.changedSections)
+          ? data.changedSections.map(String)
+          : changedSections(currentPrompt, cleanDoc);
         return {
-          updatedMarkdown: sanitizeRenderedPrompt(extracted.updatedMarkdown),
+          updatedMarkdown: cleanDoc,
           summary: data.summary || extracted.summary,
+          changedSections: diffSections,
+          ...(typeof data.modelTarget === 'string' ? { modelTarget: data.modelTarget } : {}),
         };
       }
     } else if (response.status === 429) {
@@ -1697,7 +1956,9 @@ export const refinePrompt = async (
     if (!localGate.ok) {
       throw needsDetailApiError(INSTRUCTION_GATE_MESSAGE, localGate.reason);
     }
-    const systemPrompt = buildRefineSystemPrompt(inferRoleFromDocument(currentPrompt));
+    const section = requestedSection ? findNamedSection(currentPrompt, requestedSection) : null;
+    const baseSystem = buildRefineSystemPrompt(targetType || inferRoleFromDocument(currentPrompt));
+    const systemPrompt = section ? `${baseSystem}\n\n${REFINE_SECTION_RULE}` : baseSystem;
 
     const recentHistoryText = conversationHistory && conversationHistory.length > 0
       ? `\n\nRecent Refinement History:\n` +
@@ -1707,35 +1968,50 @@ export const refinePrompt = async (
           .join('\n')
       : '';
 
-    const userPrompt = `Current Prompt Document:\n${currentPrompt}${recentHistoryText}\n\nLatest User Feedback / Refinement Request:\n${followUp}`;
+    const userPrompt = `Current Prompt Document:\n${currentPrompt}${section ? `\n\nSECTION TO CHANGE:\n${section.heading}` : ''}${recentHistoryText}\n\nLatest User Feedback / Refinement Request:\n${followUp}`;
 
-    try {
-      const raw = await callClientAi(userPrompt, systemPrompt, { temperature: 0.4, purpose: 'refine' });
+    const runClientRefine = async (temperature: number): Promise<RefineResult | null> => {
+      const raw = await callClientAi(userPrompt, systemPrompt, { temperature, purpose: 'refine' });
       const marker = matchRefusalMarker(raw, ['BEDROCK_NOT_ALLOWED', 'BEDROCK_NEEDS_SUPPORT', 'BEDROCK_NO_CHANGE']);
       if (marker) {
         throw buildMarkerApiError(marker);
       }
-      const extracted = extractRefineResult(raw, currentPrompt, followUp);
-      if (extracted.updatedMarkdown) {
+      const extracted = extractRefineResult(raw, section ? '' : currentPrompt, followUp);
+      if (!extracted.updatedMarkdown) return null;
+
+      if (section) {
+        const whole = findSection(extracted.updatedMarkdown, section.heading);
+        const answer = whole ? extracted.updatedMarkdown.slice(whole.start, whole.end) : extracted.updatedMarkdown;
+        const written = readSectionAnswer(answer, section.heading);
+        const replaced = written && written !== 'ok' ? replaceSection(currentPrompt, section.heading, written) : null;
+        if (!replaced) {
+          throw new ApiError('The section could not be changed this time. Your document is unchanged. Please try again.', false, 'Bedrock Workspace', 503);
+        }
+        const cleanDoc = sanitizeRenderedPrompt(replaced);
         return {
-          updatedMarkdown: sanitizeRenderedPrompt(extracted.updatedMarkdown),
+          updatedMarkdown: cleanDoc,
           summary: extracted.summary,
+          changedSections: changedSections(currentPrompt, cleanDoc),
         };
       }
+
+      const cleanDoc = sanitizeRenderedPrompt(extracted.updatedMarkdown);
+      return {
+        updatedMarkdown: cleanDoc,
+        summary: extracted.summary,
+        changedSections: changedSections(currentPrompt, cleanDoc),
+      };
+    };
+
+    try {
+      const first = await runClientRefine(0.4);
+      if (first) return first;
     } catch (err: any) {
       if (err?.isApiKeyError || isRefusalError(err)) throw err;
       console.warn('[Bedrock] Direct refinement error, attempting retry...', err);
       try {
-        const raw = await callClientAi(userPrompt, systemPrompt, { temperature: 0.3, purpose: 'refine' });
-        const marker = matchRefusalMarker(raw, ['BEDROCK_NOT_ALLOWED', 'BEDROCK_NEEDS_SUPPORT', 'BEDROCK_NO_CHANGE']);
-        if (marker) {
-          throw buildMarkerApiError(marker);
-        }
-        const extracted = extractRefineResult(raw, currentPrompt, followUp);
-        return {
-          updatedMarkdown: sanitizeRenderedPrompt(extracted.updatedMarkdown),
-          summary: extracted.summary,
-        };
+        const retry = await runClientRefine(0.3);
+        if (retry) return retry;
       } catch (retryErr: any) {
         if (retryErr?.isApiKeyError || isRefusalError(retryErr)) throw retryErr;
         console.warn('[Bedrock] Client AI refinement failed:', retryErr);
@@ -1753,6 +2029,39 @@ export const refinePrompt = async (
   }
 
   throw serverUnavailableError();
+};
+
+export const refinePrompt = async (
+  currentPrompt: string,
+  followUp: string,
+  conversationHistory?: Array<{ role: string; content: string }>
+): Promise<{ updatedMarkdown: string; summary: string }> => {
+  const res = await refinePromptWithMeta(currentPrompt, followUp, conversationHistory);
+  return { updatedMarkdown: res.updatedMarkdown, summary: res.summary };
+};
+
+export const rateGeneration = async (
+  generationId: string,
+  rating: 'up' | 'down',
+  reasons: RatingReason[] = []
+): Promise<RatingResponse> => {
+  const authHeaders = await getAuthHeaders();
+  const response = await fetch('/api/prompts?action=rate', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      generationId,
+      rating,
+      reasons: rating === 'down' ? reasons.slice(0, 3) : [],
+    }),
+  });
+  if (response.ok) {
+    return { ok: true };
+  }
+  if (response.status === 404 || response.status === 503) {
+    return { unavailable: true };
+  }
+  throw await readStructuredServerError(response);
 };
 
 export interface ArenaBenchmarkMetrics {

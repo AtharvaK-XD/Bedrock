@@ -203,6 +203,16 @@ ${SAFETY_ANSWER_RULE}
 ${REFINE_NO_CHANGE_RULE}`;
 }
 
+/**
+ * Added when the client names one section. It comes after the rules above and overrules only the one that asks for the
+ * whole document; the safety rules stay.
+ */
+export const REFINE_SECTION_RULE = `THIS REQUEST CHANGES ONE SECTION:
+- EXISTING PROMPT is the whole document, for reading only. Change nothing but the section named under SECTION TO CHANGE.
+- <updated_prompt> holds only that section, not the whole document: the first line is exactly its heading, then its complete content, with everything the instruction does not touch word for word as before.
+- When the instruction also needs a change somewhere else, change only this section and name the other place in <summary>.
+- The exact answers for texts that are not allowed, for someone in danger and for "no change" stay as described above.`;
+
 export interface RefineExtractionResult {
   updatedMarkdown: string;
   summary: string;

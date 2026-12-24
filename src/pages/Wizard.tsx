@@ -9,7 +9,7 @@ import { EncryptedText } from '../components/ui/encrypted-text';
 import { Button as StatefulButton } from '../components/ui/stateful-button';
 import {
   generateQuestions,
-  synthesizePrompt,
+  synthesizePromptWithMeta,
   getActiveApiKeys,
   normalizeQuestions,
   resolveSuggestedTarget,
@@ -25,6 +25,8 @@ import type {
   IdeaPayload,
   NeedsDetailResult,
   TargetTypeOption,
+  Understanding,
+  DepthChoice,
 } from '../lib/api';
 import { usePromptQuota } from '../lib/usePromptQuota';
 import { openApiKeyModal } from '../lib/apiKeyEvents';
@@ -36,6 +38,8 @@ import { KeyRound, PanelLeftOpen, ArrowRight, ArrowLeftRight } from 'lucide-reac
 import { isDesktopApp } from '../lib/platform';
 import { GeneratorHistorySidebar } from '../components/generator/GeneratorHistorySidebar';
 import { NeedsDetailNotice } from '../components/generator/NeedsDetailNotice';
+import { UnderstandingCard } from '../components/generator/UnderstandingCard';
+import { LengthPicker, readStoredDepth, writeStoredDepth } from '../components/generator/LengthPicker';
 import { addPromptToHistory, syncHistoryFromDb, type HistoryPromptItem } from '../lib/generatorHistory';
 import { recordExecutionTrace } from '../lib/telemetry';
 import { getActiveModelSettings } from '../lib/appSettings';
@@ -52,7 +56,12 @@ export default function Wizard() {
   
   const [questions, setQuestions] = useState<Question[]>([]);
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
+  const [understanding, setUnderstanding] = useState<Understanding | null>(null);
+  const [understandingDirty, setUnderstandingDirty] = useState(false);
+  const [depth, setDepth] = useState<DepthChoice>(() => readStoredDepth());
   const [isSynthesizing, setIsSynthesizing] = useState(false);
+  const [synthesisPhase, setSynthesisPhase] = useState<'writing' | 'checking'>('writing');
+  const synthAbortRef = useRef<AbortController | null>(null);
   const [needsDetail, setNeedsDetail] = useState<NeedsDetailResult | null>(null);
   const [suggestedSwitch, setSuggestedSwitch] = useState<{
     targetType: TargetTypeOption;
@@ -113,12 +122,25 @@ export default function Wizard() {
     }
   };
 
+  const handleDepthChange = (nextDepth: DepthChoice) => {
+    setDepth(nextDepth);
+    writeStoredDepth(nextDepth);
+  };
+
+  useEffect(() => {
+    return () => {
+      synthAbortRef.current?.abort();
+    };
+  }, []);
+
   const handleNewPrompt = () => {
     setActivePromptId(null);
     activeIdeaRef.current = '';
     setIdea('');
     setQuestions([]);
     setAnswers({});
+    setUnderstanding(null);
+    setUnderstandingDirty(false);
     setStep(1);
     setNeedsDetail(null);
     setSuggestedSwitch(null);
@@ -129,6 +151,8 @@ export default function Wizard() {
     setIdea(nextIdea);
     setNeedsDetail(null);
     setSuggestedSwitch(null);
+    setUnderstanding(null);
+    setUnderstandingDirty(false);
     if (questions.length > 0) setQuestions([]);
     if (Object.keys(answers).length > 0) setAnswers({});
     if (step !== 1) setStep(1);
@@ -138,6 +162,8 @@ export default function Wizard() {
     setTargetType(nextTargetType);
     setNeedsDetail(null);
     setSuggestedSwitch(null);
+    setUnderstanding(null);
+    setUnderstandingDirty(false);
     if (questions.length > 0) setQuestions([]);
     if (Object.keys(answers).length > 0) setAnswers({});
     if (step !== 1) setStep(1);
@@ -248,6 +274,8 @@ export default function Wizard() {
       if (result.status === 'needs_detail') {
         setQuestions([]);
         setAnswers({});
+        setUnderstanding(null);
+        setUnderstandingDirty(false);
         setStep(1);
         setNeedsDetail(result);
         return;
@@ -261,6 +289,8 @@ export default function Wizard() {
       const normalizedQuestions = normalizeQuestions(result.questions);
       setAnswers({});
       setQuestions(normalizedQuestions);
+      setUnderstanding(result.understanding || null);
+      setUnderstandingDirty(false);
 
       const resolvedSuggestion = resolveSuggestedTarget(result.suggestedProfile);
       const canSuggestSwitch = Boolean(resolvedSuggestion && resolvedSuggestion.targetType !== currentTargetType);
@@ -414,14 +444,33 @@ export default function Wizard() {
   }) => {
     setErrorBanner(null);
     setNeedsDetail(null);
+    setSynthesisPhase('writing');
     setIsSynthesizing(true);
+    synthAbortRef.current?.abort();
+    const abortController = new AbortController();
+    synthAbortRef.current = abortController;
     const synthStartTime = Date.now();
     try {
-      const promptText = await synthesizePrompt(
+      const result = await synthesizePromptWithMeta(
         { ideaText: params.ideaText, targetType: params.targetType },
         params.answerList,
-        params.questionList
+        params.questionList,
+        {
+          depth,
+          ...(understandingDirty && understanding ? { understanding } : {}),
+          onPhase: (phase) => {
+            if (phase === 'checking') setSynthesisPhase('checking');
+          },
+          confirmRepair: isDesktopApp()
+            ? async ({ section }) =>
+                window.confirm(
+                  `One section (${section.replace(/^#+\s*/, '')}) can be improved. Use one more AI call?`
+                )
+            : undefined,
+          signal: abortController.signal,
+        }
       );
+      const promptText = result.promptText;
       const latency = Date.now() - synthStartTime;
       const updatedItem = addPromptToHistory({
         id: params.historyId || undefined,
@@ -451,9 +500,17 @@ export default function Wizard() {
           idea: params.ideaText,
           historyId: updatedItem.id,
           targetType: params.targetType,
+          generationId: result.generationId,
+          promptVersion: result.promptVersion,
+          depth: result.depth,
+          quality: result.quality,
+          assumptions: result.assumptions,
+          truncated: result.truncated,
+          questions: params.questionList,
         },
       });
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error('Prompt synthesis failed:', err);
       const currentDefaultModel = getActiveModelSettings().defaultModel || 'gemini-3.5-flash-lite';
       if (isRefusalError(err)) {
@@ -632,6 +689,10 @@ export default function Wizard() {
                   onTargetTypeChange={handleTargetTypeChange}
                 />
               </BorderBeam>
+
+              <div className="mt-3 flex justify-end">
+                <LengthPicker value={depth} onChange={handleDepthChange} disabled={isGenerating || isSynthesizing} />
+              </div>
 
               {/* Calm Neutral / Specific Refusal Panel ("needs_detail") */}
               <div ref={needsDetailRef} aria-live="polite" aria-atomic="true">
@@ -824,6 +885,19 @@ export default function Wizard() {
                       </p>
                     </div>
                     
+                    {understanding && (
+                      <div className="relative z-10">
+                        <UnderstandingCard
+                          understanding={understanding}
+                          dirty={understandingDirty}
+                          onChange={(next) => {
+                            setUnderstanding(next);
+                            setUnderstandingDirty(true);
+                          }}
+                        />
+                      </div>
+                    )}
+
                     <form onSubmit={handleSynthesize} className="space-y-12 relative z-10 ph-no-capture">
                       {questions.map((q, idx) => {
                         const qId = q.id || `q${idx + 1}`;
@@ -925,7 +999,8 @@ export default function Wizard() {
                         );
                       })}
 
-                      <div className="pt-8 border-t border-white/5 flex justify-end pl-12">
+                      <div className="pt-8 border-t border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 sm:pl-12">
+                        <LengthPicker value={depth} onChange={handleDepthChange} disabled={isSynthesizing} />
                         <StatefulButton
                           type="submit"
                           disabled={isSynthesizing}
@@ -965,7 +1040,13 @@ export default function Wizard() {
                   <div className="w-12 h-12 border-2 border-copper-500/30 border-t-copper-400 rounded-full animate-spin drop-shadow-[0_0_15px_rgba(200,168,107,0.5)]"></div>
                   <div className="mt-6 text-white font-display font-medium text-2xl sm:text-3xl tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]">
                     <EncryptedText
-                      text={isGenerating ? 'Generating Follow-Up Questions' : 'Synthesizing Build-Ready Prompt'}
+                      text={
+                        isGenerating
+                          ? 'Generating Follow-Up Questions'
+                          : synthesisPhase === 'checking'
+                            ? 'Checking your prompt…'
+                            : 'Synthesizing Build-Ready Prompt'
+                      }
                       encryptedClassName="text-neutral-500"
                       revealedClassName="text-white"
                       revealDelayMs={35}
@@ -973,7 +1054,13 @@ export default function Wizard() {
                   </div>
                   <div className="mt-2.5 font-mono text-xs sm:text-sm uppercase tracking-widest drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
                     <EncryptedText
-                      text={isGenerating ? 'ANALYZING PROMPT REQUIREMENTS...' : 'ASSEMBLING FINALIZED PROMPT...'}
+                      text={
+                        isGenerating
+                          ? 'ANALYZING PROMPT REQUIREMENTS...'
+                          : synthesisPhase === 'checking'
+                            ? 'CHECKING YOUR ANSWERS...'
+                            : 'ASSEMBLING FINALIZED PROMPT...'
+                      }
                       encryptedClassName="text-copper-700/60"
                       revealedClassName="text-copper-400"
                       revealDelayMs={45}
