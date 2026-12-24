@@ -772,10 +772,11 @@ describe('AI endpoints', () => {
       const res = mockRes();
       await synthesize(mockReq({ idea: { rawText: 'an idea' } }), res);
       expect(executeAiCompletion).toHaveBeenCalledTimes(2);
-      // both calls share one deadline
+      // the repair ends no later than the whole request, and after 20 s at most
       const d1 = executeAiCompletion.mock.calls[0][5].deadlineAt;
       const d2 = executeAiCompletion.mock.calls[1][5].deadlineAt;
-      expect(d1).toBe(d2);
+      expect(d2).toBeLessThanOrEqual(d1);
+      expect(d2).toBeLessThanOrEqual(Date.now() + 20_000);
     });
 
     it('skips the repair call when less than 15 s of the request budget remains', async () => {

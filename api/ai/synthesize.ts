@@ -21,13 +21,11 @@ import {
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
 import { buildSynthesisSystemPrompt, FINAL_INTEGRITY_CHECK } from '../_lib/aiPrompts.js';
 import { getUseCaseProfile, validatePromptAgainstForbiddenTerms } from '../_lib/useCaseProfiles.js';
-import { validateSynthesisOutput, buildRepairMessage, sanitizePromptOutput } from '../_lib/validation.js';
+import { validateSynthesisOutput, sanitizePromptOutput } from '../_lib/validation.js';
+import { findMissingSections, improveDocument } from '../_lib/documentRepair.js';
 import { getGroundedFacts } from '../_lib/ragGrounding.js';
 import { recordRefusal, rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
 import { createMarkerGuard, readMarker, SAFETY_ANSWER_RULE } from '../_lib/contentRules.js';
-
-/** A repair retry is only worth starting if this much of the request budget is left. */
-const REPAIR_MIN_REMAINING_MS = 15_000;
 
 type SynthesisAnswer = { questionId: string; value: string | string[] };
 type SynthesisQuestion = { id: string; questionText: string };
@@ -191,7 +189,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const ragSection = ragFacts.groundedFactsBlock ? `\n\n${ragFacts.groundedFactsBlock}` : '';
   const systemPrompt = `${buildSynthesisSystemPrompt(targetType)}\n\n### USE CASE DIRECTIVE: ${profile.name.toUpperCase()}\n${profile.synthesisPrompt}${ragSection}\n\nForbidden terms and anti-patterns (never use or recommend them in the document; a code term such as "any" means the TypeScript type, not the ordinary word):\n${profile.forbiddenTerms.map(t => `- "${t}"`).join('\n')}\n\n${FINAL_INTEGRITY_CHECK}\n\n${SAFETY_ANSWER_RULE}`;
 
-  const userContent = sanitizeAndDelimitPrompt(`Concept: ${rawIdea}\nTarget Type: ${profile.name} (${profile.id})${clarificationContext}`);
+  const request = `Concept: ${rawIdea}\nTarget Type: ${profile.name} (${profile.id})${clarificationContext}`;
+  const userContent = sanitizeAndDelimitPrompt(request);
 
   const wantsStream = Boolean(body.stream || req.query.stream === 'true' || req.headers.accept?.includes('text/event-stream'));
 
@@ -205,6 +204,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     recordRefusal(reason, { route: 'ai/synthesize', nodeOrigin: 'Wizard.synthesize', requestId, startTime, ip, userId: user?.id, model, usage, stream: wantsStream });
     return sendNeedsDetailError(res, reason);
   };
+  const improve = (document: string, truncated: boolean) =>
+    improveDocument({
+      document,
+      truncated,
+      idea: rawIdea,
+      request,
+      targetType,
+      deadlineAt,
+      findFaults: (text) => findMissingSections(text, targetType),
+      callAi: (userPrompt, system, options) => executeAiCompletion(userPrompt, system, user?.id, undefined, Math.min(0.2, profile.temperature), { ...options, signal }),
+    });
   // Opened as late as possible: a refusal must be an ordinary 422. After a 200, the desktop app would take it for a
   // server fault and send the text to the user's own provider.
   const openStream = () => {
@@ -296,54 +306,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const marker = readMarker(text);
     if (marker) return refuse(marker, model, usage);
 
+    const improved = await improve(sanitizePromptOutput(text), Boolean(truncated));
     // A repair call is paid too, so the trace counts both calls
-    let totalUsage = usage;
-    let finalText = text;
-    let effectiveModel = model;
-    let finalTruncated = Boolean(truncated);
-    const sVal = validateSynthesisOutput(finalText, targetType, rawIdea);
-
-    const canRepair = deadlineAt - Date.now() >= REPAIR_MIN_REMAINING_MS;
-    if (!sVal.isValid && !canRepair) {
-      console.warn('[Synthesize] Skipping repair retry: not enough request time left.');
-    }
-    if (!sVal.isValid && truncated) {
-      // Rewriting from scratch with the same output limit would be cut off at the same place
-      console.warn('[Synthesize] Skipping repair retry: the answer was cut off at the output limit.');
-    }
-
-    if (!sVal.isValid && canRepair && !truncated) {
-      console.warn(`[Synthesize] Output failed schema or forbidden-term validation (${sVal.issues.map(i => i.message).join('; ')}). Initiating single repair retry...`);
-      const repair = buildRepairMessage({
-        previousOutput: finalText,
-        validation: sVal,
-        targetType,
-        userIdea: rawIdea,
-        mode: 'synthesis',
-      });
-      try {
-        const retried = await executeAiCompletion(
-          repair.repairUserPrompt,
-          repair.repairSystemPrompt,
-          user?.id,
-          undefined,
-          Math.min(0.2, profile.temperature),
-          { deadlineAt, maxOutputTokens: AI_OUTPUT_BUDGET.synthesize, signal }
-        );
-        totalUsage = sumUsage(totalUsage, retried.usage);
-        const retryVal = validateSynthesisOutput(retried.text, targetType, rawIdea);
-        if (retryVal.isValid || retryVal.issues.length < sVal.issues.length) {
-          finalText = retried.text;
-          effectiveModel = retried.model;
-          finalTruncated = Boolean(retried.truncated);
-          console.log(`[Synthesize] Serverless synthesis repair retry succeeded for "${targetType}"!`);
-        }
-      } catch (retryErr: any) {
-        console.error(`[Synthesize] Repair retry failed: ${retryErr.message}`);
-      }
-    }
-
-    finalText = sanitizePromptOutput(finalText);
+    const totalUsage = sumUsage(usage, improved.usage);
+    const finalText = improved.document;
+    const effectiveModel = improved.model ?? model;
+    const finalTruncated = Boolean(truncated);
     const finalValidation = validateSynthesisOutput(finalText, targetType, rawIdea);
 
     if (user?.id) {
