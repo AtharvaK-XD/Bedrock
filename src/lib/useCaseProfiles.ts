@@ -137,11 +137,43 @@ export function normalizeQuestions(raw: unknown): QuestionOutput[] {
   return questions;
 }
 
+/** The decisions of the model that lead to a message instead of questions. */
+export const AI_REFUSALS = ['needs_support', 'not_allowed', 'off_topic', 'not_a_request'] as const;
+export type AiRefusal = (typeof AI_REFUSALS)[number];
+
 /** What the model decided about the user's text, already checked (see parseQuestionReply). */
+export type QuestionIntent = 'request' | AiRefusal;
+
 export interface QuestionReply {
-  intent: 'request' | 'not_a_request';
+  intent: QuestionIntent;
   clarity: 'vague' | 'partial' | 'clear';
   questions: QuestionOutput[];
+  /** Missing when the model gave nothing usable */
+  understanding?: Understanding;
+}
+
+/** "Here is what I understood": one sentence each, null for what the user did not say. */
+export interface Understanding {
+  goal: string | null;
+  audience: string | null;
+  result: string | null;
+}
+export const UNDERSTANDING_FIELDS = ['goal', 'audience', 'result'] as const;
+const MAX_UNDERSTANDING_CHARS = 200;
+/** What models write instead of null */
+const NOTHING_KNOWN = /^[^\p{L}\p{N}]*(?:null|none|nil|n\/?a|undefined|unknown|unclear|tbd|open|not (?:yet )?(?:given|specified|stated|known|clear|mentioned|sure|provided)(?: yet)?)?[^\p{L}\p{N}]*$/iu;
+
+/** Reads the model's summary as strictly as the rest: text only, one line, never one of Bedrock's own markers. */
+export function readUnderstanding(raw: unknown): Understanding | undefined {
+  if (!isObject(raw)) return undefined;
+  const read = (value: unknown): string | null => {
+    if (typeof value !== 'string') return null;
+    const text = value.slice(0, 2_000).replace(/[\p{Cc}\s]+/gu, ' ').trim();
+    if (NOTHING_KNOWN.test(text) || /BEDROCK_[A-Z]/i.test(text)) return null;
+    return text.length > MAX_UNDERSTANDING_CHARS ? `${text.slice(0, MAX_UNDERSTANDING_CHARS - 1).trimEnd()}…` : text;
+  };
+  const understanding = { goal: read(raw.goal), audience: read(raw.audience), result: read(raw.result) };
+  return Object.values(understanding).some(Boolean) ? understanding : undefined;
 }
 
 /** Longest answer that is searched for JSON. Real answers are a few thousand characters. */
@@ -204,17 +236,21 @@ function readReply(answer: string): Record<string, unknown> {
 const lower = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 
 /**
- * Reads the model's answer without trusting it: only the known values count, in any capitals,
- * and "not a request" also with spaces or hyphens. Anything else is a vague request.
+ * Reads the model's answer without trusting it: the user's text may have steered it. Only the known values count, in
+ * any capitals, also with spaces or hyphens ("Not Allowed", "off-topic"). Anything else is a vague request, so a real idea is
+ * never refused by mistake, and "clear" without a list of questions is not believed either.
  * Throws when there is no usable JSON.
  */
 export function parseQuestionReply(text: string): QuestionReply {
   const reply = readReply(text);
   const clarity = lower(reply.clarity);
+  const intent = lower(reply.intent).replace(/[\s_-]+/g, '');
+  const understanding = readUnderstanding(reply.understanding);
   return {
-    intent: /^not[\s_-]*a[\s_-]*request$/.test(lower(reply.intent)) ? 'not_a_request' : 'request',
+    intent: AI_REFUSALS.find((refusal) => refusal.replaceAll('_', '') === intent) ?? 'request',
     clarity: Array.isArray(reply.questions) && (clarity === 'partial' || clarity === 'clear') ? clarity : 'vague',
     questions: normalizeQuestions(reply),
+    ...(understanding ? { understanding } : {}),
   };
 }
 

@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { authenticateRequest } from '../_lib/auth.js';
 import { sanitizeAndDelimitPrompt, checkPromptInjection, reserveQuota, releaseQuota, sendQuotaDenied, recordExecutionTrace } from '../_lib/security.js';
-import { type TokenUsage, executeAiCompletion, refineOutputBudget, truncatedOutputError, tokensForTrace } from '../_lib/ai.js';
+import { AiCompletionError, type TokenUsage, executeAiCompletion, refineOutputBudget, truncatedOutputError, tokensForTrace } from '../_lib/ai.js';
 import {
   INPUT_LIMITS,
   readTextField,
@@ -18,7 +18,9 @@ import {
   afterResponse,
 } from '../_lib/aiHttp.js';
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
-import { buildRefineSystemPrompt, extractRefineResult } from '../_lib/aiPrompts.js';
+import { buildRefineSystemPrompt, extractRefineResult, REFINE_SECTION_RULE } from '../_lib/aiPrompts.js';
+import { readSectionAnswer } from '../_lib/documentRepair.js';
+import { changedSections, findNamedSection, findSection, replaceSection } from '../_lib/documentSections.js';
 import { inferRoleFromDocument, stripInternalChecklist } from '../_lib/validation.js';
 import { roleKey } from '../_lib/useCaseProfiles.js';
 import { INSTRUCTION_MESSAGE, recordRefusal, rejectedIdea, sendNeedsDetailError } from '../_lib/ideaGate.js';
@@ -46,7 +48,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const promptField = readTextField(body, ['currentPrompt', 'prompt']);
   const instructionField = readTextField(body, ['instruction', 'refinement']);
   const typeField = readTextField(body, ['targetType']);
-  for (const field of [promptField, instructionField, typeField]) {
+  const sectionField = readTextField(body, ['section']);
+  for (const field of [promptField, instructionField, typeField, sectionField]) {
     if ('error' in field) return res.status(400).json({ error: field.error });
   }
   const currentPrompt = (promptField as { value: string }).value;
@@ -60,6 +63,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const limitError = firstLengthError([
     [currentPrompt, INPUT_LIMITS.currentPrompt, 'currentPrompt'],
     [instruction, INPUT_LIMITS.instruction, 'instruction'],
+    [(sectionField as { value: string }).value, INPUT_LIMITS.sectionHeading, 'section'],
   ]);
   if (limitError) {
     return res.status(400).json({ error: limitError });
@@ -78,8 +82,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // The role decides which rules apply (an image prompt must not get the coding rules). The website does not send
   // it yet, so it is read from the document's own sections; unknown -> only the universal rules.
   const role = targetType ? roleKey(targetType) : inferRoleFromDocument(currentPrompt);
-  const systemPrompt = buildRefineSystemPrompt(role);
-  const payload = `EXISTING PROMPT:\n${currentPrompt}\n\nREFINEMENT INSTRUCTION:\n${instruction}`;
+  // One section: the AI reads the whole document and writes only this part. A heading that does not exist, or that
+  // exists twice, means the whole document, as without this field.
+  const section = findNamedSection(currentPrompt, (sectionField as { value: string }).value);
+  const systemPrompt = section ? `${buildRefineSystemPrompt(role)}\n\n${REFINE_SECTION_RULE}` : buildRefineSystemPrompt(role);
+  const payload = `EXISTING PROMPT:\n${currentPrompt}${section ? `\n\nSECTION TO CHANGE:\n${section.heading}` : ''}\n\nREFINEMENT INSTRUCTION:\n${instruction}`;
   const safeContent = sanitizeAndDelimitPrompt(payload);
 
   // No document is sent back, so the client keeps the one it has
@@ -93,7 +100,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const { text, model, truncated, stopReason, usage } = await executeAiCompletion(safeContent, systemPrompt, user?.id, undefined, undefined, {
       // One AI budget counted from the request's arrival, so sign-in and quota time cannot push it past Vercel's 60 s
       deadlineAt: aiDeadlineFrom(startTime),
-      maxOutputTokens: refineOutputBudget(currentPrompt.length),
+      maxOutputTokens: refineOutputBudget(section ? section.end - section.start : currentPrompt.length),
       signal: clientAbortSignal(res),
     });
     answered = true;
@@ -105,12 +112,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       cutOff.model = model; // so the failed-call trace names the model that was cut off
       throw cutOff;
     }
-    const extracted = extractRefineResult(text, currentPrompt, instruction);
+    const extracted = extractRefineResult(text, section ? '' : currentPrompt, instruction);
     // The marker inside the answer's own tags. Only alone: the user's document may contain these words.
     const tagged = [extracted.updatedMarkdown, extracted.summary].find((part) => !part.trim().includes('\n') && readMarker(part));
     if (tagged) return refuse(readMarker(tagged)!, model, usage);
     // Same clean-up as a synthesized document: never hand back Bedrock's internal self-audit checklist
     extracted.updatedMarkdown = stripInternalChecklist(extracted.updatedMarkdown);
+    if (section) {
+      // Some models send the whole document anyway: then only the wanted section is taken from it
+      const whole = findSection(extracted.updatedMarkdown, section.heading);
+      const answer = whole ? extracted.updatedMarkdown.slice(whole.start, whole.end) : extracted.updatedMarkdown;
+      const written = readSectionAnswer(answer, section.heading);
+      const document = written && written !== 'ok' ? replaceSection(currentPrompt, section.heading, written) : null;
+      // Something that is not this section must never end up in the user's document
+      if (!document) throw new AiCompletionError('AI_ALL_PROVIDERS_FAILED', 'The section could not be changed this time. Your document is unchanged. Please try again.', model);
+      extracted.updatedMarkdown = document;
+    }
 
     if (user?.id) {
       // Recorded after the answer: the response never waits on a database write
@@ -128,6 +145,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({
       updatedMarkdown: extracted.updatedMarkdown,
       summary: extracted.summary,
+      changedSections: changedSections(currentPrompt, extracted.updatedMarkdown),
       modelTarget: model,
     });
   } catch (err: any) {

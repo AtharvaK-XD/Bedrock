@@ -385,7 +385,7 @@ export const TARGET_BLUEPRINT_SECTIONS: Record<string, BlueprintSectionRequireme
   coding_agent: [
     {
       name: 'Role Definition & Philosophy',
-      patterns: [/role\s+definition/i, /architectural\s+philosophy/i, /principal\s+software/i, /system\s+directive/i],
+      patterns: [/role\s+definition/i, /role\s+persona/i, /operational\s+directives/i, /architectural\s+philosophy/i, /principal\s+software/i, /system\s+directive/i],
       description: 'Role definition and architectural persona',
     },
     {
@@ -400,7 +400,7 @@ export const TARGET_BLUEPRINT_SECTIONS: Record<string, BlueprintSectionRequireme
     },
     {
       name: 'Strict Negative Constraints Matrix',
-      patterns: [/negative\s+constraints/i, /anti-patterns/i, /never\s+do/i, /forbidden/i],
+      patterns: [/negative[\s_-]+constraints/i, /anti-patterns/i, /never\s+do/i, /forbidden/i],
       description: 'Explicit negative constraints matrix (no any, no TODOs, no swallowed errors)',
     },
     {
@@ -410,7 +410,7 @@ export const TARGET_BLUEPRINT_SECTIONS: Record<string, BlueprintSectionRequireme
     },
     {
       name: 'Phased Implementation & Verification Protocol',
-      patterns: [/verification\s+(?:protocol|checklist)/i, /definition\s+of\s+done/i, /npm\s+run/i, /vitest/i, /tsc\s+--noEmit/i],
+      patterns: [/verification\s+(?:protocol|checklist)/i, /phased\s+implementation/i, /implementation\s+sequence/i, /automated\s+verification/i, /definition\s+of\s+done/i, /npm\s+run/i, /vitest/i, /tsc\s+--noEmit/i],
       description: 'Executable verification checklist with runnable terminal commands',
     },
   ],
@@ -572,7 +572,7 @@ const QUESTION_COUNT: Record<QuestionReply['clarity'], { min: number; max: numbe
   clear: { min: 0, max: 1 },
 };
 
-const INTERNAL_QUESTION_TEXT = /UNTRUSTED_USER_INPUT|not_a_request|OUTPUT FORMAT \(strict\)|FOCUS FOR THIS FIELD|STEP [123]\. (?:INTENT|CLARITY|QUESTIONS)/i;
+const INTERNAL_QUESTION_TEXT = /UNTRUSTED_USER_INPUT|not_a_request|off_topic|not_allowed|needs_support|OUTPUT FORMAT \(strict\)|FOCUS FOR THIS FIELD|STEP [123]\. (?:INTENT|CLARITY|QUESTIONS)/i;
 
 /**
  * Best guess of a prompt document's role from the sections it contains (for refine).
@@ -618,14 +618,27 @@ export function validateQuestionsOutput(
     return { isValid: false, issues, forbiddenTermsFound: [], missingSections: [] };
   }
 
-  if (reply.intent === 'not_a_request' && options?.force !== true) {
+  const isForced = options?.force === true;
+  if (reply.intent === 'not_allowed' || reply.intent === 'needs_support') {
     return {
       isValid: true,
       issues: [],
       forbiddenTermsFound: [],
       missingSections: [],
       data: [],
-      intent: 'not_a_request',
+      intent: reply.intent,
+      clarity: 'vague',
+    };
+  }
+
+  if ((reply.intent === 'not_a_request' || reply.intent === 'off_topic') && !isForced) {
+    return {
+      isValid: true,
+      issues: [],
+      forbiddenTermsFound: [],
+      missingSections: [],
+      data: [],
+      intent: reply.intent,
       clarity: 'vague',
     };
   }
@@ -837,10 +850,6 @@ CRITICAL REPAIR RULES:
 ${missingSectionsStr}
 4. PUBLICATION-GRADE MARKDOWN: Output strictly in pure GitHub-flavored Markdown. Do NOT wrap in JSON objects, quotes, or codeblocks.`;
 
-  const excerpt = previousOutput.length > 600
-    ? previousOutput.slice(0, 300) + '\n...[trimmed]...\n' + previousOutput.slice(-300)
-    : previousOutput;
-
   const repairUserPrompt = `CRITICAL ARCHITECTURAL REPAIR REQUIRED:
 Target Specification Type: "${targetType}"
 Project Concept: "${userIdea}"
@@ -852,12 +861,12 @@ ${validation.forbiddenTermsFound.length > 0 ? `❌ FORBIDDEN TERMS DETECTED: [${
 
 ${validation.missingSections.length > 0 ? `❌ MISSING REQUIRED SECTIONS:\n${missingSectionsStr}` : ''}
 
-Previous Flawed Attempt Excerpt:
+Your Complete Previous Attempt:
 """
-${excerpt}
+${previousOutput}
 """
 
-Regenerate the entire production-grade prompt document from scratch now.
+Write the entire production-grade prompt document again now. Keep every part of the previous attempt that is right, word for word, and every bracketed fill-in field.
 Resolve ALL violations listed above, include EVERY required blueprint section, remove all forbidden terms, and begin directly with the document title in Markdown.`;
 
   return { repairUserPrompt, repairSystemPrompt };

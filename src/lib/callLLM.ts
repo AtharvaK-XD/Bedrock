@@ -16,6 +16,13 @@ import {
   readStructuredServerError,
   buildServerErrorFromPayload,
   serverUnavailableError,
+  isRefusalError,
+  matchRefusalMarker,
+  buildMarkerApiError,
+  providerSafetyBlockError,
+  detectGeminiSafetyBlock,
+  detectOpenAiSafetyBlock,
+  detectAnthropicSafetyBlock,
 } from './api';
 import {
   validateSynthesisOutput,
@@ -1063,6 +1070,14 @@ export async function callLLMWithMeta(
   let text = callResult.text;
   let providerUsed = callResult.providerUsed;
 
+  if (purpose === 'refine') {
+    const marker = matchRefusalMarker(text, ['BEDROCK_NOT_ALLOWED', 'BEDROCK_NEEDS_SUPPORT', 'BEDROCK_NO_CHANGE']);
+    if (marker) throw buildMarkerApiError(marker);
+  } else if (purpose !== 'questions') {
+    const marker = matchRefusalMarker(text, ['BEDROCK_NOT_ALLOWED', 'BEDROCK_NEEDS_SUPPORT']);
+    if (marker) throw buildMarkerApiError(marker);
+  }
+
   // 4. Section 3: Validation and Single Repair Retry Protocol
   let validationPassed = true;
   let repaired = false;
@@ -1123,7 +1138,8 @@ export async function callLLMWithMeta(
           } else {
             console.warn('[Bedrock Quality Validation] Repair retry still had issues, retaining best effort output.');
           }
-        } catch (retryErr) {
+        } catch (retryErr: any) {
+          if (isRefusalError(retryErr) || retryErr?.isApiKeyError) throw retryErr;
           console.error('[Bedrock Quality Validation] Questions repair retry call failed:', retryErr);
         }
       }
@@ -1155,6 +1171,11 @@ export async function callLLMWithMeta(
             options
           );
 
+          const markerAfterRepair = matchRefusalMarker(retryRes.text, ['BEDROCK_NOT_ALLOWED', 'BEDROCK_NEEDS_SUPPORT']);
+          if (markerAfterRepair) {
+            throw buildMarkerApiError(markerAfterRepair);
+          }
+
           const retryVal = validateSynthesisOutput(retryRes.text, targetType, userIdea);
           if (retryVal.isValid || retryVal.issues.length < sVal.issues.length) {
             text = retryRes.text;
@@ -1162,7 +1183,8 @@ export async function callLLMWithMeta(
             validationPassed = retryVal.isValid;
             console.log('[Bedrock Quality Validation] Synthesis repair retry applied!');
           }
-        } catch (retryErr) {
+        } catch (retryErr: any) {
+          if (isRefusalError(retryErr) || retryErr?.isApiKeyError) throw retryErr;
           console.error('[Bedrock Quality Validation] Synthesis repair retry call failed:', retryErr);
         }
 
@@ -1351,8 +1373,8 @@ async function dispatchProviderCall(
         topP,
         strictJsonMode
       );
-    } catch (geminiErr) {
-      if (!autoFallback) throw geminiErr;
+    } catch (geminiErr: any) {
+      if (!autoFallback || isRefusalError(geminiErr) || geminiErr?.isApiKeyError) throw geminiErr;
       console.warn('[Bedrock] Gemini call failed, attempting auto-fallback...', geminiErr);
       if (keys.groqKey) {
         providerUsed = 'Groq (Auto-Fallback)';
@@ -1415,8 +1437,8 @@ async function dispatchProviderCall(
         topP,
         strictJsonMode
       );
-    } catch (groqErr) {
-      if (!autoFallback) throw groqErr;
+    } catch (groqErr: any) {
+      if (!autoFallback || isRefusalError(groqErr) || groqErr?.isApiKeyError) throw groqErr;
       console.warn('[Bedrock] Groq call failed, attempting auto-fallback...', groqErr);
       if (keys.geminiKey) {
         providerUsed = 'Google Gemini (Auto-Fallback)';
@@ -1469,8 +1491,8 @@ async function dispatchProviderCall(
         topP,
         strictJsonMode
       );
-    } catch (openAiErr) {
-      if (!autoFallback) throw openAiErr;
+    } catch (openAiErr: any) {
+      if (!autoFallback || isRefusalError(openAiErr) || openAiErr?.isApiKeyError) throw openAiErr;
       console.warn('[Bedrock] OpenAI call failed, attempting auto-fallback...', openAiErr);
       if (keys.geminiKey) {
         providerUsed = 'Google Gemini (Auto-Fallback)';
@@ -1523,8 +1545,8 @@ async function dispatchProviderCall(
         maxOutputTokens,
         topP
       );
-    } catch (anthropicErr) {
-      if (!autoFallback) throw anthropicErr;
+    } catch (anthropicErr: any) {
+      if (!autoFallback || isRefusalError(anthropicErr) || anthropicErr?.isApiKeyError) throw anthropicErr;
       console.warn('[Bedrock] Anthropic direct call failed, attempting auto-fallback...', anthropicErr);
       if (keys.openRouterKey) {
         providerUsed = 'OpenRouter (Claude Fallback)';
@@ -1573,8 +1595,8 @@ async function dispatchProviderCall(
         temperature,
         maxOutputTokens
       );
-    } catch (hfErr) {
-      if (!autoFallback) throw hfErr;
+    } catch (hfErr: any) {
+      if (!autoFallback || isRefusalError(hfErr) || hfErr?.isApiKeyError) throw hfErr;
       console.warn('[Bedrock] Hugging Face serverless unavailable, routing to OpenRouter free:', hfErr);
       if (keys.openRouterKey) {
         providerUsed = 'OpenRouter (HF Free Fallback)';
@@ -1625,8 +1647,8 @@ async function dispatchProviderCall(
         topP,
         strictJsonMode
       );
-    } catch (openRouterErr) {
-      if (!autoFallback) throw openRouterErr;
+    } catch (openRouterErr: any) {
+      if (!autoFallback || isRefusalError(openRouterErr) || openRouterErr?.isApiKeyError) throw openRouterErr;
       if (keys.geminiKey) {
         providerUsed = 'Google Gemini (Auto-Fallback)';
         text = await callGeminiDirect(
@@ -1831,7 +1853,8 @@ async function dispatchExactModel(
 async function readOpenAiStyleStream(
   body: ReadableStream<Uint8Array>,
   pick: (json: any) => string,
-  onToken?: (token: string) => void | Promise<void>
+  onToken?: (token: string) => void | Promise<void>,
+  safetyProvider?: string
 ): Promise<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -1848,14 +1871,19 @@ async function readOpenAiStyleStream(
       if (!trimmed.startsWith('data:')) continue;
       const dataStr = trimmed.slice(5).trim();
       if (!dataStr || dataStr === '[DONE]') continue;
+      let parsed: any;
       try {
-        const chunk = pick(JSON.parse(dataStr));
-        if (chunk) {
-          accumulated += chunk;
-          if (onToken) await onToken(chunk);
-        }
+        parsed = JSON.parse(dataStr);
       } catch {
-        // Ignore partial chunks
+        continue;
+      }
+      if (safetyProvider && detectOpenAiSafetyBlock(parsed)) {
+        throw providerSafetyBlockError(safetyProvider);
+      }
+      const chunk = pick(parsed);
+      if (chunk) {
+        accumulated += chunk;
+        if (onToken) await onToken(chunk);
       }
     }
   }
@@ -1897,11 +1925,19 @@ async function callOpenAiCompatibleDirect(
     throw parseApiErrorResponse(providerName, response.status, await response.text());
   }
   if (isStreaming && response.body) {
-    const streamed = await readOpenAiStyleStream(response.body, (j) => j.choices?.[0]?.delta?.content || '', onToken);
+    const streamed = await readOpenAiStyleStream(
+      response.body,
+      (j) => j.choices?.[0]?.delta?.content || '',
+      onToken,
+      providerName
+    );
     if (streamed) return streamed;
     return '';
   }
   const data = await response.json();
+  if (detectOpenAiSafetyBlock(data)) {
+    throw providerSafetyBlockError(providerName);
+  }
   return data.choices?.[0]?.message?.content || '';
 }
 
@@ -2087,20 +2123,30 @@ async function callPerplexityDirect(
         if (!trimmed || !trimmed.startsWith('data: ')) continue;
         const dataStr = trimmed.slice(6);
         if (dataStr === '[DONE]') continue;
+        let json: any;
         try {
-          const json = JSON.parse(dataStr);
-          const chunk = json.choices?.[0]?.delta?.content || '';
-          if (chunk) {
-            accumulated += chunk;
-            if (onToken) await onToken(chunk);
-          }
-        } catch {}
+          json = JSON.parse(dataStr);
+        } catch {
+          continue;
+        }
+        if (detectOpenAiSafetyBlock(json)) {
+          throw providerSafetyBlockError('Perplexity');
+        }
+        const chunk = json.choices?.[0]?.delta?.content || '';
+        if (chunk) {
+          accumulated += chunk;
+          if (onToken) await onToken(chunk);
+        }
       }
     }
     if (accumulated) return accumulated;
+    return '';
   }
 
   const data = await response.json();
+  if (detectOpenAiSafetyBlock(data)) {
+    throw providerSafetyBlockError('Perplexity');
+  }
   return data.choices?.[0]?.message?.content || '';
 }
 
@@ -2176,32 +2222,41 @@ async function callGeminiDirect(
               if (!trimmed || !trimmed.startsWith('data: ')) continue;
               const dataStr = trimmed.slice(6);
               if (dataStr === '[DONE]') continue;
+              let json: any;
               try {
-                const json = JSON.parse(dataStr);
-                const chunk = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                if (chunk) {
-                  accumulated += chunk;
-                  if (onToken) await onToken(chunk);
-                }
+                json = JSON.parse(dataStr);
               } catch {
-                // Ignore parse errors on SSE chunks
+                continue;
+              }
+              if (detectGeminiSafetyBlock(json)) {
+                throw providerSafetyBlockError('Google Gemini');
+              }
+              const chunk = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+              if (chunk) {
+                accumulated += chunk;
+                if (onToken) await onToken(chunk);
               }
             }
           }
           if (accumulated) return accumulated;
+          throw new ApiError('Empty response from Google Gemini', false, 'Google Gemini', response.status);
         }
 
         const data = await response.json();
+        if (detectGeminiSafetyBlock(data)) {
+          throw providerSafetyBlockError('Google Gemini');
+        }
         const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
         if (text) return text;
+        throw new ApiError('Empty response from Google Gemini', false, 'Google Gemini', response.status);
       }
 
       const errText = await response.text();
       const parsedErr = parseApiErrorResponse('Google Gemini', response.status, errText);
-      if (parsedErr.isApiKeyError) throw parsedErr;
+      if (parsedErr.isApiKeyError || isRefusalError(parsedErr)) throw parsedErr;
       lastError = parsedErr;
     } catch (err: any) {
-      if (err.isApiKeyError) throw err;
+      if (err?.isApiKeyError || isRefusalError(err)) throw err;
       lastError = err;
     }
   }
@@ -2277,35 +2332,44 @@ async function callGroqDirect(
               if (!trimmed || !trimmed.startsWith('data: ')) continue;
               const dataStr = trimmed.slice(6);
               if (dataStr === '[DONE]') continue;
+              let json: any;
               try {
-                const json = JSON.parse(dataStr);
-                const chunk =
-                  json.choices?.[0]?.delta?.content ||
-                  json.choices?.[0]?.delta?.reasoning ||
-                  '';
-                if (chunk) {
-                  accumulated += chunk;
-                  if (onToken) await onToken(chunk);
-                }
+                json = JSON.parse(dataStr);
               } catch {
-                // Ignore partial chunks
+                continue;
+              }
+              if (detectOpenAiSafetyBlock(json)) {
+                throw providerSafetyBlockError('Groq');
+              }
+              const chunk =
+                json.choices?.[0]?.delta?.content ||
+                json.choices?.[0]?.delta?.reasoning ||
+                '';
+              if (chunk) {
+                accumulated += chunk;
+                if (onToken) await onToken(chunk);
               }
             }
           }
           if (accumulated) return accumulated;
+          throw new ApiError('Empty response from Groq', false, 'Groq', response.status);
         }
 
         const data = await response.json();
+        if (detectOpenAiSafetyBlock(data)) {
+          throw providerSafetyBlockError('Groq');
+        }
         const text = data.choices?.[0]?.message?.content || data.choices?.[0]?.message?.reasoning;
         if (text) return text;
+        throw new ApiError('Empty response from Groq', false, 'Groq', response.status);
       }
 
       const errText = await response.text();
       const parsedErr = parseApiErrorResponse('Groq', response.status, errText);
-      if (parsedErr.isApiKeyError) throw parsedErr;
+      if (parsedErr.isApiKeyError || isRefusalError(parsedErr)) throw parsedErr;
       lastError = parsedErr;
     } catch (err: any) {
-      if (err.isApiKeyError) throw err;
+      if (err?.isApiKeyError || isRefusalError(err)) throw err;
       lastError = err;
     }
   }
@@ -2383,24 +2447,32 @@ async function callAnthropicDirect(
               const dataStr = trimmed.slice(5).trim();
               if (!dataStr || dataStr === '[DONE]') continue;
 
+              let json: any;
               try {
-                const json = JSON.parse(dataStr);
-                if (json.type === 'content_block_delta' && json.delta?.type === 'text_delta') {
-                  const chunk = json.delta.text || '';
-                  if (chunk) {
-                    accumulated += chunk;
-                    if (onToken) await onToken(chunk);
-                  }
-                }
+                json = JSON.parse(dataStr);
               } catch {
-                // Ignore partial JSON chunks
+                continue;
+              }
+              if (detectAnthropicSafetyBlock(json)) {
+                throw providerSafetyBlockError('Anthropic');
+              }
+              if (json.type === 'content_block_delta' && json.delta?.type === 'text_delta') {
+                const chunk = json.delta.text || '';
+                if (chunk) {
+                  accumulated += chunk;
+                  if (onToken) await onToken(chunk);
+                }
               }
             }
           }
           if (accumulated) return accumulated;
+          throw new ApiError('Empty response from Anthropic', false, 'Anthropic', response.status);
         }
 
         const data = await response.json();
+        if (detectAnthropicSafetyBlock(data)) {
+          throw providerSafetyBlockError('Anthropic');
+        }
         const textBlocks = Array.isArray(data.content)
           ? data.content.filter((c: any) => c.type === 'text').map((c: any) => c.text || '')
           : [];
@@ -2409,10 +2481,10 @@ async function callAnthropicDirect(
 
       const errText = await response.text();
       const parsedErr = parseApiErrorResponse('Anthropic', response.status, errText);
-      if (parsedErr.isApiKeyError) throw parsedErr;
+      if (parsedErr.isApiKeyError || isRefusalError(parsedErr)) throw parsedErr;
       lastError = parsedErr;
     } catch (err: any) {
-      if (err.isApiKeyError) throw err;
+      if (err?.isApiKeyError || isRefusalError(err)) throw err;
       lastError = err;
     }
   }
@@ -2481,31 +2553,39 @@ async function callOpenAiDirect(
               if (!trimmed || !trimmed.startsWith('data: ')) continue;
               const dataStr = trimmed.slice(6);
               if (dataStr === '[DONE]') continue;
+              let json: any;
               try {
-                const json = JSON.parse(dataStr);
-                const chunk = json.choices?.[0]?.delta?.content || '';
-                if (chunk) {
-                  accumulated += chunk;
-                  if (onToken) await onToken(chunk);
-                }
+                json = JSON.parse(dataStr);
               } catch {
-                // Ignore partial chunk
+                continue;
+              }
+              if (detectOpenAiSafetyBlock(json)) {
+                throw providerSafetyBlockError('OpenAI');
+              }
+              const chunk = json.choices?.[0]?.delta?.content || '';
+              if (chunk) {
+                accumulated += chunk;
+                if (onToken) await onToken(chunk);
               }
             }
           }
           if (accumulated) return accumulated;
+          throw new ApiError('Empty response from OpenAI', false, 'OpenAI', response.status);
         }
 
         const data = await response.json();
+        if (detectOpenAiSafetyBlock(data)) {
+          throw providerSafetyBlockError('OpenAI');
+        }
         return data.choices?.[0]?.message?.content || '';
       }
 
       const errText = await response.text();
       const parsedErr = parseApiErrorResponse('OpenAI', response.status, errText);
-      if (parsedErr.isApiKeyError) throw parsedErr;
+      if (parsedErr.isApiKeyError || isRefusalError(parsedErr)) throw parsedErr;
       lastError = parsedErr;
     } catch (err: any) {
-      if (err.isApiKeyError) throw err;
+      if (err?.isApiKeyError || isRefusalError(err)) throw err;
       lastError = err;
     }
   }
@@ -2570,26 +2650,34 @@ async function callOpenRouterDirect(
         if (!trimmed || !trimmed.startsWith('data: ')) continue;
         const dataStr = trimmed.slice(6);
         if (dataStr === '[DONE]') continue;
+        let json: any;
         try {
-          const json = JSON.parse(dataStr);
-          const chunk =
-            json.choices?.[0]?.delta?.content ||
-            json.choices?.[0]?.delta?.reasoning ||
-            json.choices?.[0]?.delta?.text ||
-            '';
-          if (chunk) {
-            accumulated += chunk;
-            if (onToken) await onToken(chunk);
-          }
+          json = JSON.parse(dataStr);
         } catch {
-          // Ignore partial
+          continue;
+        }
+        if (detectOpenAiSafetyBlock(json)) {
+          throw providerSafetyBlockError('OpenRouter');
+        }
+        const chunk =
+          json.choices?.[0]?.delta?.content ||
+          json.choices?.[0]?.delta?.reasoning ||
+          json.choices?.[0]?.delta?.text ||
+          '';
+        if (chunk) {
+          accumulated += chunk;
+          if (onToken) await onToken(chunk);
         }
       }
     }
     if (accumulated) return accumulated;
+    throw new ApiError('Empty response from OpenRouter', false, 'OpenRouter', response.status);
   }
 
   const data = await response.json();
+  if (detectOpenAiSafetyBlock(data)) {
+    throw providerSafetyBlockError('OpenRouter');
+  }
   const choice = data.choices?.[0];
   return choice?.message?.content || choice?.message?.reasoning || choice?.text || '';
 }
@@ -2621,6 +2709,9 @@ async function callHuggingFaceDirect(
 
   if (res.ok) {
     const data = await res.json();
+    if (detectOpenAiSafetyBlock(data)) {
+      throw providerSafetyBlockError('Hugging Face');
+    }
     return data.choices?.[0]?.message?.content || '';
   }
 
@@ -2702,7 +2793,7 @@ async function callBackendProxy(
           }
         }
       }
-      if (streamFailure && !accumulated) {
+      if (streamFailure && (!accumulated || isRefusalError(streamFailure))) {
         throw streamFailure;
       }
       if (accumulated) return accumulated;

@@ -17,8 +17,8 @@ import {
   afterResponse,
 } from '../_lib/aiHttp.js';
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
-import { fallbackQuestionsFor, getUseCaseProfile, suggestProfile, parseQuestionReply, NEUTRAL_QUESTIONS, type AiRefusal, type QuestionReply } from '../_lib/useCaseProfiles.js';
-import { ALWAYS_ASK_RULE, FORCED_REQUEST_RULE } from '../_lib/questionPrompts.js';
+import { fallbackQuestionsFor, getUseCaseProfile, suggestProfile, parseQuestionReply, NEUTRAL_QUESTIONS, type AiRefusal, type QuestionReply, type Understanding } from '../_lib/useCaseProfiles.js';
+import { ALWAYS_ASK_RULE, FORCED_REQUEST_RULE, UNDERSTANDING_RULE } from '../_lib/questionPrompts.js';
 import { checkQuestionQuality } from '../_lib/validation.js';
 import { canOverride, needsDetailAnswer, recordRefusal, rejectedIdea, sendNeedsDetailError, type NeedsDetailReason } from '../_lib/ideaGate.js';
 
@@ -97,10 +97,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   checkPromptInjection(ideaText, user?.id, ip);
 
   const suggestedProfile = suggestProfile(ideaText, targetType);
-  const sendQuestions = (clarity: QuestionReply['clarity'], questions: QuestionOutput[]) =>
-    res.status(200).json(isV2 ? { status: 'questions', clarity, questions, ...(suggestedProfile ? { suggestedProfile } : {}) } : questions);
+  const sendQuestions = (clarity: QuestionReply['clarity'], questions: QuestionOutput[], understanding?: Understanding) =>
+    res.status(200).json(isV2 ? { status: 'questions', clarity, questions, ...(understanding ? { understanding } : {}), ...(suggestedProfile ? { suggestedProfile } : {}) } : questions);
 
-  const systemPrompt = [profile.questionPrompt, force ? FORCED_REQUEST_RULE : '', isV2 ? '' : ALWAYS_ASK_RULE].filter(Boolean).join('\n\n');
+  const systemPrompt = [profile.questionPrompt, isV2 ? UNDERSTANDING_RULE : '', force ? FORCED_REQUEST_RULE : '', isV2 ? '' : ALWAYS_ASK_RULE].filter(Boolean).join('\n\n');
   const safePrompt = sanitizeAndDelimitPrompt(`Selected Profile: ${profile.name}\n\nProject Idea: ${ideaText}`);
 
   // Known once the model has answered, so a failure after that (unusable answer) is stored with its model
@@ -151,7 +151,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     logAiRequest({ route: 'ai/generate-questions', requestId, outcome: 'success', latencyMs: Date.now() - startTime, model, ...usageFields(usage) });
-    return sendQuestions(clarity, questions);
+    return sendQuestions(clarity, questions, reply.understanding);
   } catch (err: any) {
     // Two providers' safety filters blocked the text
     if (err?.code === 'AI_CONTENT_BLOCKED') return refuse('not_allowed', err.model);

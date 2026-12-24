@@ -2,23 +2,35 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { createPortal } from 'react-dom';
 import { RefinementInput } from '../components/ui/RefinementInput';
-import { ArrowLeftRight, Code2, Download, Copy, Check, PanelLeftOpen, PanelLeftClose } from 'lucide-react';
+import { ArrowLeftRight, Code2, Download, Copy, Check, PanelLeftOpen, PanelLeftClose, Undo2, Sparkles, Scissors } from 'lucide-react';
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle } from 'react-resizable-panels';
 import ReactMarkdown from 'react-markdown';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useMemo, type ReactNode } from 'react';
 import PixelCard from '../components/ui/PixelCard';
 import { EncryptedText } from '../components/ui/encrypted-text';
-import { refinePrompt } from '../lib/api';
+import {
+  refinePromptWithMeta,
+  isRefusalError,
+  type Assumption,
+  type QualityReport,
+  type Question,
+  type TargetTypeOption,
+} from '../lib/api';
 import { sanitizeRenderedPrompt } from '../lib/aiPrompts';
+import { splitSections, headingText, readAssumptions, type DocumentSection } from '../lib/documentSections';
 import { PageTransition } from '../components/layout/PageTransition';
 import { cn } from '../lib/utils';
 import { openApiKeyModal } from '../lib/apiKeyEvents';
 import { addPromptToHistory, getStoredGeneratorHistory, type HistoryPromptItem } from '../lib/generatorHistory';
+import { usePromptQuota } from '../lib/usePromptQuota';
 import { recordExecutionTrace } from '../lib/telemetry';
 import { isQuotaCode } from '../lib/quotaErrors';
 import { isDesktopApp } from '../lib/platform';
 import { ExportModal } from '../components/ui/ExportModal';
 import { GeneratorHistorySidebar } from '../components/generator/GeneratorHistorySidebar';
+import { AssumptionsList } from '../components/generator/AssumptionsList';
+import { RatingBar } from '../components/generator/RatingBar';
+import { renderSupportMessage } from '../components/generator/needsDetailHelpers';
 
 const TypewriterText = ({ text }: { text: string }) => {
   const words = text.split(' ');
@@ -30,16 +42,18 @@ const TypewriterText = ({ text }: { text: string }) => {
       className="inline"
     >
       {words.map((word, index) => (
-        <motion.span
-          key={index}
-          variants={{
-            hidden: { opacity: 0, filter: 'blur(4px)', y: 2 },
-            visible: { opacity: 1, filter: 'blur(0px)', y: 0, transition: { duration: 0.2, ease: 'easeOut' } }
-          }}
-          className="inline-block mr-[0.25em] align-top"
-        >
-          {word}
-        </motion.span>
+        <span key={index}>
+          <motion.span
+            variants={{
+              hidden: { opacity: 0, filter: 'blur(4px)', y: 2 },
+              visible: { opacity: 1, filter: 'blur(0px)', y: 0, transition: { duration: 0.2, ease: 'easeOut' } }
+            }}
+            className="inline-block align-top"
+          >
+            {word}
+          </motion.span>
+          {index < words.length - 1 ? ' ' : ''}
+        </span>
       ))}
     </motion.div>
   );
@@ -47,6 +61,7 @@ const TypewriterText = ({ text }: { text: string }) => {
 
 export default function Result() {
   const isDesktop = isDesktopApp();
+  const { recordPromptUsage } = usePromptQuota();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -76,7 +91,7 @@ export default function Result() {
     return '';
   });
 
-  const [chatHistory, setChatHistory] = useState<Array<{ role: string; content: string }>>(() => [
+  const [chatHistory, setChatHistory] = useState<Array<{ role: string; content: string; isRefusal?: boolean; reason?: string }>>(() => [
     {
       role: 'user',
       content: location.state?.idea || (getStoredGeneratorHistory().find(h => Boolean(h.promptText))?.ideaText) || 'Initial Project Request',
@@ -87,9 +102,29 @@ export default function Result() {
     },
   ]);
 
+  const [targetType, setTargetType] = useState<TargetTypeOption | undefined>(location.state?.targetType);
+  const [generationId, setGenerationId] = useState<string | undefined>(location.state?.generationId);
+  const [quality, setQuality] = useState<QualityReport | undefined>(location.state?.quality);
+  const [assumptions, setAssumptions] = useState<Assumption[]>(() =>
+    Array.isArray(location.state?.assumptions) ? location.state.assumptions : []
+  );
+  const [truncated, setTruncated] = useState<boolean>(Boolean(location.state?.truncated));
+  const [questions, setQuestions] = useState<Question[]>(() =>
+    Array.isArray(location.state?.questions) ? location.state.questions : []
+  );
+  const [dismissedQuality, setDismissedQuality] = useState(false);
+  const [previousPromptText, setPreviousPromptText] = useState<string | null>(null);
+  const [highlightedSections, setHighlightedSections] = useState<string[]>([]);
+  const [editingSection, setEditingSection] = useState<string | null>(null);
+  const [sectionDraft, setSectionDraft] = useState('');
+  const promptScrollRef = useRef<HTMLDivElement>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('bedrock_generator_sidebar_collapsed') === 'true';
+      const saved = localStorage.getItem('bedrock_generator_sidebar_collapsed');
+      if (saved !== null) return saved === 'true';
+      return typeof window !== 'undefined' && window.innerWidth < 768;
     } catch {
       return false;
     }
@@ -114,6 +149,16 @@ export default function Result() {
       const incomingIdea = location.state.idea || 'Initial Project Request';
       setCurrentIdea(incomingIdea);
       setActiveHistoryId(location.state.historyId || null);
+      setTargetType(location.state.targetType);
+      setGenerationId(location.state.generationId);
+      setQuality(location.state.quality);
+      setAssumptions(Array.isArray(location.state.assumptions) ? location.state.assumptions : []);
+      setTruncated(Boolean(location.state.truncated));
+      setQuestions(Array.isArray(location.state.questions) ? location.state.questions : []);
+      setDismissedQuality(false);
+      setPreviousPromptText(null);
+      setHighlightedSections([]);
+      setEditingSection(null);
       setChatHistory([
         { role: 'user', content: incomingIdea },
         { role: 'ai', content: "Here is the standalone prompt covering your requirements. You can hand this to an AI coding agent without it trying to rebuild things that already exist." },
@@ -121,12 +166,28 @@ export default function Result() {
     }
   }, [location.state]);
 
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
   const handleSelectPrompt = (prompt: HistoryPromptItem) => {
     if (prompt.promptText) {
       setPromptText(sanitizeRenderedPrompt(prompt.promptText));
       const ideaTitle = prompt.ideaText || prompt.title;
       setCurrentIdea(ideaTitle);
       setActiveHistoryId(prompt.id);
+      setTargetType(prompt.targetType);
+      setGenerationId(undefined);
+      setQuality(undefined);
+      setAssumptions([]);
+      setTruncated(false);
+      setQuestions([]);
+      setDismissedQuality(false);
+      setPreviousPromptText(null);
+      setHighlightedSections([]);
+      setEditingSection(null);
       setChatHistory([
         { role: 'user', content: ideaTitle },
         { role: 'ai', content: "Here is the standalone prompt covering your requirements. You can hand this to an AI coding agent without it trying to rebuild things that already exist." },
@@ -147,6 +208,12 @@ export default function Result() {
 
   const [copied, setCopied] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+
+  const cleanDoc = useMemo(() => (promptText ? sanitizeRenderedPrompt(promptText) : ''), [promptText]);
+  const docSections = useMemo(
+    () => (cleanDoc ? splitSections(cleanDoc).filter((s) => s.level === 2 || s.level === 3) : []),
+    [cleanDoc]
+  );
 
   if (!promptText) {
     return (
@@ -174,6 +241,215 @@ export default function Result() {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
+
+  const findSectionByLabel = (label: string): DocumentSection | undefined => {
+    const clean = label.trim().toLowerCase();
+    return docSections.find(
+      (s) => headingText(s.heading).toLowerCase() === clean || s.heading.toLowerCase() === clean
+    );
+  };
+
+  const findAssumptionsSection = (): DocumentSection | undefined =>
+    docSections.find((s) => /assumptions?/i.test(headingText(s.heading)));
+
+  const nodeText = (node: ReactNode): string => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(nodeText).join('');
+    if (node && typeof node === 'object' && 'props' in node) {
+      return nodeText((node as { props?: { children?: ReactNode } }).props?.children);
+    }
+    return '';
+  };
+
+  const applyRefinement = async (
+    instruction: string,
+    options?: { section?: string; clearQuality?: boolean; clearTruncated?: boolean }
+  ) => {
+    const nextHistory = [...chatHistory, { role: 'user', content: instruction }];
+    setChatHistory(nextHistory);
+    setIsRefining(true);
+    const savedScrollTop = promptScrollRef.current?.scrollTop ?? 0;
+    try {
+      const { updatedMarkdown, summary, changedSections } = await refinePromptWithMeta(
+        promptText,
+        instruction,
+        nextHistory,
+        { section: options?.section, targetType }
+      );
+      const cleanMarkdown = sanitizeRenderedPrompt(updatedMarkdown);
+      setPreviousPromptText(promptText);
+      setPromptText(cleanMarkdown);
+      if (assumptions.length > 0) {
+        setAssumptions(readAssumptions(cleanMarkdown));
+      }
+      if (options?.clearQuality) setDismissedQuality(true);
+      if (options?.clearTruncated) setTruncated(false);
+      if (changedSections && changedSections.length > 0) {
+        setHighlightedSections(changedSections);
+        if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = window.setTimeout(() => setHighlightedSections([]), 6000);
+      }
+      setChatHistory(prev => [...prev, { role: 'ai', content: summary }]);
+      if (!isDesktop) {
+        recordPromptUsage(1);
+      }
+      if (currentIdea || activeHistoryId) {
+        addPromptToHistory({
+          id: activeHistoryId || undefined,
+          title: (currentIdea && currentIdea.length > 36 ? currentIdea.slice(0, 36) + '...' : currentIdea) || 'Refined Prompt',
+          ideaText: currentIdea || 'Refined Prompt',
+          promptText: cleanMarkdown,
+          isPinned: false,
+        });
+      }
+      recordExecutionTrace({
+        node: 'PROMPT_REFINE',
+        model: 'gemini-2.5-flash',
+        tokens: Math.round((updatedMarkdown.length / 4) + (instruction.length / 4)),
+        latency: 480,
+        status: 'OK',
+      });
+      requestAnimationFrame(() => {
+        if (promptScrollRef.current) promptScrollRef.current.scrollTop = savedScrollTop;
+      });
+    } catch (err: any) {
+      console.error('Refinement failed:', err);
+      if (isRefusalError(err)) {
+        setChatHistory(prev => [
+          ...prev,
+          { role: 'ai', content: err.message, isRefusal: true, reason: err?.reason },
+        ]);
+        return;
+      }
+      const isKeyError = Boolean(
+        err?.isApiKeyError ||
+        err?.message?.toLowerCase().includes('api key') ||
+        err?.message?.toLowerCase().includes('api_key')
+      );
+      if (isKeyError && isDesktopApp()) {
+        openApiKeyModal('API key rejected: Please update your key to continue.');
+        setChatHistory(prev => [...prev, {
+          role: 'ai',
+          content: "⚠️ API Key Error: Your API key is invalid or not configured. Please enter a valid API key in Settings > API Keys to continue refinement."
+        }]);
+      } else if (isQuotaCode(err?.code) || err?.statusCode === 429) {
+        setChatHistory(prev => [...prev, { role: 'ai', content: err?.message || 'You have reached your usage limit for now. Please try again in a little while.' }]);
+      } else if (err?.code === 'AI_BUSY') {
+        setChatHistory(prev => [...prev, { role: 'ai', content: err.message }]);
+      } else {
+        setChatHistory(prev => [...prev, { role: 'ai', content: err?.message || "Sorry, I couldn't update the document just now. Please try again." }]);
+      }
+    } finally {
+      setIsRefining(false);
+    }
+  };
+
+  const handleUndo = () => {
+    if (!previousPromptText) return;
+    const savedScrollTop = promptScrollRef.current?.scrollTop ?? 0;
+    const restored = previousPromptText;
+    setPromptText(restored);
+    setPreviousPromptText(null);
+    setHighlightedSections([]);
+    if (assumptions.length > 0) {
+      setAssumptions(readAssumptions(restored));
+    }
+    requestAnimationFrame(() => {
+      if (promptScrollRef.current) promptScrollRef.current.scrollTop = savedScrollTop;
+    });
+  };
+
+  const renderSectionHeading = (Tag: 'h2' | 'h3', children: ReactNode) => {
+    const label = nodeText(children).trim();
+    const match = findSectionByLabel(label);
+    const titleOnly = match ? headingText(match.heading) : label;
+    const isHighlighted = highlightedSections.some(
+      (s) => s.toLowerCase() === titleOnly.toLowerCase()
+    );
+    const isEditing = Boolean(match && editingSection === match.heading);
+
+    if (!match) {
+      return <Tag>{children}</Tag>;
+    }
+
+    return (
+      <div className={cn('group not-prose mt-7 mb-3', isHighlighted && 'border-l-2 border-copper-400 pl-3 transition-colors')}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Tag className={cn('font-display font-semibold text-white m-0', Tag === 'h2' ? 'text-xl' : 'text-lg')}>
+            {children}
+          </Tag>
+          <button
+            type="button"
+            disabled={isRefining}
+            onClick={() => {
+              setEditingSection(isEditing ? null : match.heading);
+              setSectionDraft('');
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-copper-300 hover:text-white bg-white/[0.04] hover:bg-copper-500/20 border border-white/10 hover:border-copper-400/35 transition-all opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400 cursor-pointer disabled:opacity-50"
+            aria-label={`Improve section ${titleOnly}`}
+          >
+            <Sparkles className="w-3 h-3" aria-hidden={true} />
+            <span>Improve</span>
+          </button>
+        </div>
+
+        {isEditing && (
+          <form
+            className="mt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 ph-no-capture"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const trimmed = sectionDraft.trim();
+              if (!trimmed) return;
+              const targetHeading = match.heading;
+              setEditingSection(null);
+              setSectionDraft('');
+              void applyRefinement(trimmed, { section: targetHeading });
+            }}
+          >
+            <input
+              type="text"
+              value={sectionDraft}
+              onChange={(e) => setSectionDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setEditingSection(null);
+                  setSectionDraft('');
+                }
+              }}
+              placeholder="What should change here?"
+              aria-label={`What should change in ${titleOnly}`}
+              autoFocus
+              className="flex-1 min-w-0 bg-black/60 border border-white/15 focus:border-copper-500 rounded-lg px-3 py-1.5 text-sm text-white placeholder:text-zinc-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400/60"
+            />
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="submit"
+                disabled={isRefining || !sectionDraft.trim()}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-zinc-950 bg-copper-400 hover:bg-copper-300 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-300 disabled:opacity-50"
+              >
+                Update
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingSection(null);
+                  setSectionDraft('');
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:text-white bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    );
+  };
+
+  const firstOpenIssue = quality?.status === 'needs_attention' ? quality.issues[0] : undefined;
+  const issueQuestionText = firstOpenIssue?.questionId
+    ? questions.find((q) => q.id === firstOpenIssue.questionId)?.questionText
+    : undefined;
 
   const chatPaneContent = (
     <>
@@ -224,10 +500,12 @@ export default function Result() {
               <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex justify-start">
                 <div className="flex flex-col gap-4 max-w-[95%]">
                   <div className="text-xs font-mono text-copper-400 font-semibold uppercase tracking-wider">
-                    {idx === 1 ? 'Prompt Synthesized' : 'Prompt Refined'}
+                    {msg.isRefusal ? 'Bedrock' : idx === 1 ? 'Prompt Synthesized' : 'Prompt Refined'}
                   </div>
-                  <div className="text-[15.5px] leading-relaxed text-gray-300">
-                    <TypewriterText text={msg.content || ""} />
+                  <div className={cn('text-[15.5px] leading-relaxed text-gray-300', msg.isRefusal && 'ph-no-capture')}>
+                    {msg.isRefusal && msg.reason === 'needs_support'
+                      ? renderSupportMessage(msg.content || '')
+                      : <TypewriterText text={msg.content || ""} />}
                   </div>
                 </div>
               </motion.div>
@@ -257,55 +535,9 @@ export default function Result() {
 
       {/* Bottom Chat Input */}
       <div className="absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-sf-0a0a0a via-sf-0a0a0a to-transparent">
-        <RefinementInput 
+        <RefinementInput
           onSubmit={async (text) => {
-            const nextHistory = [...chatHistory, { role: 'user', content: text }];
-            setChatHistory(nextHistory);
-            setIsRefining(true);
-            try {
-              const { updatedMarkdown, summary } = await refinePrompt(promptText, text, nextHistory);
-              const cleanMarkdown = sanitizeRenderedPrompt(updatedMarkdown);
-              setPromptText(cleanMarkdown);
-              setChatHistory(prev => [...prev, { role: 'ai', content: summary }]);
-              if (currentIdea || activeHistoryId) {
-                addPromptToHistory({
-                  id: activeHistoryId || undefined,
-                  title: (currentIdea && currentIdea.length > 36 ? currentIdea.slice(0, 36) + '...' : currentIdea) || 'Refined Prompt',
-                  ideaText: currentIdea || 'Refined Prompt',
-                  promptText: cleanMarkdown,
-                  isPinned: false,
-                });
-              }
-              recordExecutionTrace({
-                node: 'PROMPT_REFINE',
-                model: 'gemini-2.5-flash',
-                tokens: Math.round((updatedMarkdown.length / 4) + (text.length / 4)),
-                latency: 480,
-                status: 'OK',
-              });
-            } catch (err: any) {
-              console.error('Refinement failed:', err);
-              const isKeyError = Boolean(
-                err?.isApiKeyError ||
-                err?.message?.toLowerCase().includes('api key') ||
-                err?.message?.toLowerCase().includes('api_key')
-              );
-              if (isKeyError && isDesktopApp()) {
-                openApiKeyModal('API key rejected: Please update your key to continue.');
-                setChatHistory(prev => [...prev, { 
-                  role: 'ai', 
-                  content: "⚠️ API Key Error: Your API key is invalid or not configured. Please enter a valid API key in Settings > API Keys to continue refinement." 
-                }]);
-              } else if (isQuotaCode(err?.code) || err?.statusCode === 429) {
-                setChatHistory(prev => [...prev, { role: 'ai', content: err?.message || 'You have reached your usage limit for now. Please try again in a little while.' }]);
-              } else if (err?.code === 'AI_BUSY') {
-                setChatHistory(prev => [...prev, { role: 'ai', content: err.message }]);
-              } else {
-                setChatHistory(prev => [...prev, { role: 'ai', content: err?.message || "Sorry, I couldn't update the document just now. Please try again." }]);
-              }
-            } finally {
-              setIsRefining(false);
-            }
+            await applyRefinement(text);
           }}
         />
       </div>
@@ -381,9 +613,143 @@ export default function Result() {
       </div>
 
       {/* Document Content */}
-      <div className="flex-1 overflow-y-auto p-8 custom-scrollbar relative" data-lenis-prevent="true">
-        <div className={`max-w-4xl mx-auto prose prose-invert prose-copper prose-p:leading-relaxed prose-pre:bg-sf-1a1a1a prose-pre:border prose-pre:border-white/10 prose-headings:font-display transition-opacity duration-300 ${isRefining ? 'opacity-30' : 'opacity-100'}`}>
-          <ReactMarkdown>{sanitizeRenderedPrompt(promptText)}</ReactMarkdown>
+      <div
+        ref={promptScrollRef}
+        className="flex-1 overflow-y-auto p-6 sm:p-8 custom-scrollbar relative"
+        data-lenis-prevent="true"
+      >
+        <div className="max-w-4xl mx-auto">
+          {/* Quality check status notice (D1) */}
+          {quality?.status === 'improved' && !dismissedQuality && (
+            <div
+              role="status"
+              className="mb-5 inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-emerald-400/25 bg-emerald-500/10 text-xs font-medium text-emerald-200"
+            >
+              <Check className="w-3.5 h-3.5" aria-hidden={true} />
+              <span>Checked and improved</span>
+            </div>
+          )}
+
+          {firstOpenIssue && !dismissedQuality && (
+            <div
+              role="status"
+              data-testid="quality-needs-attention"
+              className="mb-5 rounded-2xl border border-amber-200/25 bg-stone-950/90 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ph-no-capture"
+            >
+              <p className="text-sm text-stone-100 leading-snug">
+                {firstOpenIssue.section ? (
+                  <>
+                    One thing to check:{' '}
+                    {issueQuestionText
+                      ? `your answer about "${issueQuestionText}" may be missing in ${firstOpenIssue.section}.`
+                      : `please check ${firstOpenIssue.section}.`}
+                  </>
+                ) : (
+                  'One thing to check: please review your answers against this prompt.'
+                )}
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isRefining}
+                  onClick={() => {
+                    const instruction = issueQuestionText
+                      ? `Make sure my answer about "${issueQuestionText}" is clearly included in this section without contradicting any other choice.`
+                      : 'Fix the open issue in this section while keeping everything else unchanged.';
+                    void applyRefinement(instruction, {
+                      section: firstOpenIssue.section,
+                      clearQuality: true,
+                    });
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-zinc-950 bg-amber-200 hover:bg-amber-100 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-200 disabled:opacity-50"
+                >
+                  Fix it
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedQuality(true)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:text-white bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-400"
+                >
+                  It&apos;s fine
+                </button>
+              </div>
+            </div>
+          )}
+
+          {truncated && (
+            <div
+              role="status"
+              data-testid="truncated-notice"
+              className="mb-5 rounded-2xl border border-white/15 bg-white/[0.04] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 text-sm text-zinc-100">
+                <Scissors className="w-4 h-4 text-copper-300 shrink-0" aria-hidden={true} />
+                <span>This prompt was cut off before the end.</span>
+              </div>
+              <button
+                type="button"
+                disabled={isRefining}
+                onClick={() =>
+                  void applyRefinement(
+                    'Make this prompt shorter and complete every section so nothing is cut off. Keep all of my decisions.',
+                    { clearTruncated: true }
+                  )
+                }
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-zinc-950 bg-copper-400 hover:bg-copper-300 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-300 disabled:opacity-50"
+              >
+                Shorter version
+              </button>
+            </div>
+          )}
+
+          {/* Undo bar after section edit (D5, zero AI call) */}
+          {previousPromptText && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-copper-400/25 bg-copper-500/10 px-3.5 py-2 text-xs text-copper-100">
+              <span>
+                {highlightedSections.length > 0
+                  ? `Updated: ${highlightedSections.join(', ')}`
+                  : 'Prompt updated'}
+              </span>
+              <button
+                type="button"
+                onClick={handleUndo}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper-300"
+              >
+                <Undo2 className="w-3.5 h-3.5" aria-hidden={true} />
+                <span>Undo</span>
+              </button>
+            </div>
+          )}
+
+          {/* Assumptions list (D4) */}
+          <AssumptionsList
+            assumptions={assumptions}
+            isBusy={isRefining}
+            onChangeAssumption={(assumption, newValue) => {
+              const assumptionsSec = findAssumptionsSection();
+              return applyRefinement(
+                `Change this assumption: "${assumption.text}" -> use "${newValue}" instead, and update the text consistently.`,
+                { section: assumptionsSec?.heading }
+              );
+            }}
+          />
+
+          <div
+            className={`prose prose-invert prose-copper prose-p:leading-relaxed prose-pre:bg-sf-1a1a1a prose-pre:border prose-pre:border-white/10 prose-headings:font-display transition-opacity duration-300 ${
+              isRefining ? 'opacity-30' : 'opacity-100'
+            }`}
+          >
+            <ReactMarkdown
+              components={{
+                h2: ({ children }) => renderSectionHeading('h2', children),
+                h3: ({ children }) => renderSectionHeading('h3', children),
+              }}
+            >
+              {cleanDoc}
+            </ReactMarkdown>
+          </div>
+
+          {!isDesktop && <RatingBar generationId={generationId} />}
         </div>
       </div>
 
