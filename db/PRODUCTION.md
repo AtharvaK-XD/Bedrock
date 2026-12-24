@@ -39,6 +39,7 @@ expired plan and still be on the free plan. `/api/health` does not see the secon
 | 0019 | "delete my account" works for people who ever opened checkout; paid orders are kept without the link to the person | such accounts answer 409 `ACCOUNT_DELETION_NEEDS_SUPPORT` and nothing is deleted |
 | 0020 | a paid plan lasts 30 days per payment (`plan_expires_at`) | **do not take payments without it**: see the paragraph above. After such a mistake: db/RUNBOOK.md section 9 |
 | 0021 | Branching v2: version history, run stats, share links | those routes answer 503 `FEATURE_NOT_READY`; saving workflows still works |
+| 0022 | thumbs up / down on generated documents, quality numbers in `node db/stats.mjs` | rating answers 503 `FEATURE_NOT_READY`. Everything else works, **if** the backend writes usage records the old way when the new columns are missing (`trace_insert_labelled` in `db/PAGING.md`); without that fallback usage records would be lost until 0022 is applied |
 | 0018 | the sign-up wizard's birth date and "how did you hear about us" answers (new, optional "User" columns) | the profile still loads, those two answers are simply not stored (a save that carries them answers 503 `ONBOARDING_FIELDS_NOT_READY`) |
 
 ## Step 0: safety net (must be done first)
@@ -82,13 +83,13 @@ After each command, the check in the right column must hold before you run the n
 |---|---|
 | `node db/migrate.mjs up --yes --host <prod-host> --to 0004` | Site: sign in, generate one prompt. `status`: 0001-0004 applied. |
 | `node db/migrate.mjs up --yes --host <prod-host> --to 0010` | Site: generate, save + edit + delete a prompt, change your username, dashboard loads. |
-| `node db/migrate.mjs up --yes --host <prod-host>` | Same checks again, plus: the dashboard lists load. `check-schema`: `row guards ... 12 of 12`, `0 difference(s)`. This stage also applies 0014-0017 (account erasure function, daily usage cap, validation of old size rules, paging indexes). |
+| `node db/migrate.mjs up --yes --host <prod-host>` | Same checks again, plus: the dashboard lists load. `check-schema`: `row guards ... 14 of 14`, `0 difference(s)`. This stage also applies 0014-0017 (account erasure function, daily usage cap, validation of old size rules, paging indexes). |
 The tool waits at most 5 s for a database lock and retries, so it will not freeze the live site; if it says it gave up,
 run the same command again a little later. If it says another run holds the lock, see `db/RUNBOOK.md` section 5.
 If a step stops with `DUPLICATE_EMAILS`, `DUPLICATE_USERNAMES`, `USER_TEXT_TOO_LONG` or `OLD_ROWS_BREAK_RULE`: nothing was changed by that
 migration; stop and tell the Database session. If anything else breaks, undo the newest migration:
 `node db/migrate.mjs down --yes --host <prod-host>` (repeat per migration, newest first). Data is never deleted by a
-`down`. Worst case: restore from the Step 0 branch (`db/RUNBOOK.md` section 2).
+`down` (one exception: 0022 loses the quality labels on usage records, not the records). Worst case: restore from the Step 0 branch (`db/RUNBOOK.md` section 2).
 
 ## Step 4: create the app role on production
 Neon console -> **production** branch -> SQL Editor (as `neondb_owner`). Use a NEW password, not the dev one:
@@ -102,7 +103,7 @@ Do not create it on the console's Roles page (those roles get `neon_superuser` p
 ```powershell
 node db/migrate.mjs roles --yes --host <prod-host>
 ```
-Good = 17 lines `OK` and `done: every check passed`. Running it again is safe.
+Good = 21 lines `OK` and `done: every check passed`. Running it again is safe.
 Optional, safe (every check is rolled back, nothing is kept): log in as the app role and prove it end to end.
 Use the real login below (not the owner + `SET ROLE` way used on dev, which needs an extra `GRANT` you do not want on
 production):
