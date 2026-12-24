@@ -268,6 +268,21 @@ describe('executeAiCompletion', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('side of a comparison: a model that stays silent is given up after 10 s, not 20', async () => {
+    vi.useFakeTimers();
+    let gone = 0;
+    const start = Date.now();
+    fetchMock.mockImplementationOnce((_url: string, init: { signal: AbortSignal }) => new Promise((_ok, no) => init.signal.addEventListener('abort', () => {
+      gone = Date.now() - start;
+      no(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    })));
+    fetchMock.mockImplementation(async () => { throw new Error('stop here'); });
+    const pending = executeAiCompletion('p', 's', undefined, () => {}, undefined, { side: 'A' }).catch(() => {});
+    await vi.advanceTimersByTimeAsync(60_000);
+    await pending;
+    expect(gone).toBe(10_000);
+  });
+
   it('fails fast with AI_DEADLINE_EXCEEDED when the budget is already spent', async () => {
     const err: any = await executeAiCompletion('p', 's', undefined, undefined, undefined, {
       deadlineAt: Date.now() + 500,

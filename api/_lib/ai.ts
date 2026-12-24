@@ -302,6 +302,8 @@ const PROVIDER_TIMEOUT_MS = 20_000;
 /** Without streaming, a full document (large output limit) gets a little longer, still leaving room to fail over. */
 const LONG_PROVIDER_TIMEOUT_MS = 30_000;
 const LONG_OUTPUT_TOKENS = 3_000;
+/** The same wait for the first word, for one side of a comparison. */
+const COMPARE_FIRST_TOKEN_MS = 10_000;
 /** A new provider attempt is not started with less than this left in the budget. */
 const MIN_ATTEMPT_MS = 3_000;
 /** Upstream error bodies are cut to this length before being kept or logged. */
@@ -812,6 +814,8 @@ import {
   recordProviderSuccess,
   recordProviderFailure,
   orderForFailover,
+  orderForSide,
+  type CompareSide,
 } from './loadBalancer.js';
 
 import { waitUntil } from '@vercel/functions';
@@ -863,6 +867,8 @@ export async function executeAiCompletion(
     maxOutputTokens?: number;
     /** Aborts the provider call when the caller's client disconnects (see clientAbortSignal in aiHttp.ts). */
     signal?: AbortSignal;
+    /** One of two answers that are compared: it gets other models than the other side. */
+    side?: CompareSide;
   }
 ): Promise<{ text: string; model: string; truncated?: boolean; stopReason?: 'filtered'; usage?: TokenUsage }> {
   const startTime = new Date();
@@ -913,10 +919,12 @@ export async function executeAiCompletion(
   };
 
   // 2. Select optimal provider via distributed round-robin / circuit health
-  const primaryChoice = (await selectOptimalProvider(candidates)) || candidates[0];
-
   // The chosen provider first, then healthy ones by quality, and providers known to be down last
-  const executionOrder = await orderForFailover(candidates, primaryChoice);
+  const executionOrder = options?.side
+    ? await orderForSide(candidates, options.side)
+    : await orderForFailover(candidates, (await selectOptimalProvider(candidates)) || candidates[0]);
+  // Someone is watching a comparison, so a model that stays silent is given up sooner
+  const firstTokenMs = options?.side ? COMPARE_FIRST_TOKEN_MS : PROVIDER_TIMEOUT_MS;
 
   let lastError: Error | null = null;
   let lastAttempted: ProviderTarget | null = null;
@@ -964,7 +972,7 @@ export async function executeAiCompletion(
           const unlink = linkSignal(attempt, options?.signal);
           let firstTokenTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(
             () => attempt.abort(),
-            Math.min(PROVIDER_TIMEOUT_MS, Math.max(0, deadlineAt - Date.now()))
+            Math.min(firstTokenMs, Math.max(0, deadlineAt - Date.now()))
           );
           const onRawToken = (tok: string) => {
             if (firstTokenTimer) {
@@ -1080,6 +1088,6 @@ export async function executeAiCompletion(
     `[AI] ${deadlineExceeded ? 'Deadline reached before a provider succeeded' : 'All providers failed'}. Last error: ${clip(lastError?.message || 'Unknown provider error')}`
   );
   const failure = aiError(failureCode);
-  failure.model = (lastAttempted ?? primaryChoice).name;
+  failure.model = (lastAttempted ?? executionOrder[0]).name;
   throw failure;
 }
