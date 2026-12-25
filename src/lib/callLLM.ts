@@ -831,6 +831,8 @@ export interface CallLLMOptions {
   validateAndRetry?: boolean;
   /** True when the user clicked "Continue anyway" to override a model's not_a_request verdict */
   force?: boolean;
+  /** Arena comparison slot when running dual A/B prompt tests on the backend */
+  compareSide?: 'A' | 'B';
 }
 
 export interface CallLLMResult {
@@ -1291,7 +1293,8 @@ async function dispatchProviderCall(
         onToken,
         maxOutputTokens,
         topP,
-        strictJsonMode
+        strictJsonMode,
+        options?.compareSide
       ),
       providerUsed: 'Bedrock Cloud Backend',
     };
@@ -1732,7 +1735,8 @@ async function dispatchProviderCall(
       onToken,
       maxOutputTokens,
       topP,
-      strictJsonMode
+      strictJsonMode,
+      options?.compareSide
     );
   }
 
@@ -2727,7 +2731,8 @@ async function callBackendProxy(
   onToken?: (token: string) => void | Promise<void>,
   maxOutputTokens = 4096,
   topP = 0.95,
-  strictJsonMode = false
+  strictJsonMode = false,
+  compareSide?: 'A' | 'B'
 ): Promise<string> {
   const isStreaming = typeof onToken === 'function';
   // Attach the Clerk session token when available so usage is metered per account
@@ -2753,6 +2758,7 @@ async function callBackendProxy(
       maxOutputTokens,
       topP,
       strictJsonMode,
+      ...(compareSide ? { compareSide } : {}),
       stream: isStreaming,
     }),
   });

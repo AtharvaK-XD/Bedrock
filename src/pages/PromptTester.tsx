@@ -212,10 +212,10 @@ export default function PromptTester() {
       const [res1, res2] = await Promise.allSettled([
         testPromptWithMetrics(model1Id, systemPrompt, prompt, (token) => {
           setResult1(prev => prev + token);
-        }),
+        }, 'A'),
         testPromptWithMetrics(model2Id, systemPrompt, prompt, (token) => {
           setResult2(prev => prev + token);
-        })
+        }, 'B')
       ]);
 
       applySideOutcome(res1, 'ARENA_MODEL_A', model1Id, setResult1, setMetrics1, setRefusal1);
