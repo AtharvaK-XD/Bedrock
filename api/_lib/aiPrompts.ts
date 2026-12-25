@@ -10,6 +10,7 @@
  */
 
 import { roleKey } from './useCaseProfiles.js';
+import { MIDJOURNEY_RAW, VERSIONS } from './versions.js';
 import { NOT_ALLOWED_LIMITS, NOT_ALLOWED_LIST, REFINE_NO_CHANGE_RULE, SAFETY_ANSWER_RULE } from './contentRules.js';
 
 export const BEDROCK_UNIVERSAL_GUARDRAILS = `
@@ -41,12 +42,12 @@ export const BEDROCK_DOCUMENT_CRAFT_RULES = `
 export const BEDROCK_CODING_GUARDRAILS = `
 ### MANDATORY CODING RUNTIME & ANTI-HALLUCINATION STANDARDS:
 1. PINNED MODERN RUNTIME & DEPENDENCY STANDARDS (apply only when the project uses these technologies; the user's choices and the verified facts block win):
-   - React 19 (Server Components, Actions, useActionState, useOptimistic)
-   - Next.js 16 App Router (Async request headers, cookies, params, Server Actions)
-   - Tailwind CSS v4 (CSS-first configuration, @theme directives)
-   - TypeScript 5.5+ in strict mode (noImplicitAny, strictNullChecks)
+   - ${VERSIONS.react} (Server Components, Actions, useActionState, useOptimistic)
+   - ${VERSIONS.next} App Router (Async request headers, cookies, params, Server Actions)
+   - ${VERSIONS.tailwind} (CSS-first configuration, @theme directives)
+   - ${VERSIONS.typescript} in strict mode (noImplicitAny, strictNullChecks)
    - Drizzle ORM / Prisma with PostgreSQL (whichever the user chose)
-   - Zod 4 for runtime schema validation
+   - ${VERSIONS.zod} for runtime schema validation
    - ANTI-DEPRECATION: in these stacks never use the Next.js Pages Router, React class components, or CommonJS require() in new ES module code.
    - Other ecosystems use their own current standards: Python (pyproject.toml, type hints, Pydantic, pytest, ruff, mypy), Go (modules, go vet, go test), Rust (Cargo, clippy, cargo test). Never force a web stack onto a non-web project.
 2. NEGATIVE CONSTRAINTS:
@@ -64,7 +65,7 @@ export const BEDROCK_CODING_GUARDRAILS = `
 export const BEDROCK_VISUAL_GUARDRAILS = `
 ### MANDATORY VISUAL & CINEMATIC MEDIA DIRECTIVES (ZERO CODING / ZERO TECH STACK):
 1. ABSOLUTELY ZERO CODE: DO NOT output any programming code, software tech stack, TypeScript interfaces, NPM packages, databases, or terminal verification commands.
-2. PRODUCTION PROMPT BLOCKS: For images, output ready-to-copy-paste prompt blocks for Midjourney (with exact parameters --ar, --style raw, --stylize; add --v only when the user names a model version) and FLUX / DALL-E (rich natural language). For video, output one complete, pasteable prompt per shot with camera movement, subject action, environment and lighting, and temporal speed.
+2. PRODUCTION PROMPT BLOCKS: For images, output ready-to-copy-paste prompt blocks for Midjourney (with exact parameters --ar, ${MIDJOURNEY_RAW}, --stylize; add --v only when the user names a model version) and FLUX / DALL-E (rich natural language). For video, output one complete, pasteable prompt per shot with camera movement, subject action, environment and lighting, and temporal speed.
 3. OPTICAL SPECIFICATIONS: Detail exact camera lenses (e.g. 35mm f/1.4, 85mm f/1.2), depth of field, and lighting setups (key, rim, volumetric rays, color temperature), and keep them physically consistent with each other.
 4. COLOR & FILM STOCK: Specify authentic film stocks (Kodak Portra 400, CineStill 800T, Fujifilm Provia) and negative prompt exclusion blocks in the form each tool accepts.
 5. FIDELITY & CONTINUITY: every element of the user's idea appears in every prompt; in video, each recurring character, object and place is described with the same words in every shot.
