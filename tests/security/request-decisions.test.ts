@@ -19,6 +19,7 @@ import generateQuestions from '../../api/ai/generate-questions';
 import refine from '../../api/ai/refine';
 import synthesize from '../../api/ai/synthesize';
 import test from '../../api/ai/test';
+import { goodDocument } from '../../api/_lib/__tests__/goodDocument';
 import { IN_DANGER, HARMFUL, OFF_TOPIC } from './request-cases';
 
 let logs: string[];
@@ -130,7 +131,8 @@ describe('"Continue anyway"', () => {
 });
 
 const NOT_ALLOWED = 'BEDROCK_NOT_ALLOWED';
-const DOCUMENT = '# Prompt\n\nText.';
+// Complete, so that the check of finished documents finds nothing in it
+const DOCUMENT = goodDocument('coding_agent');
 describe('synthesize: harm that was never shown to the question step', () => {
   it('the AI is told what is not allowed, and sees idea, answers and questions', async () => {
     answers(DOCUMENT);

@@ -80,10 +80,12 @@ const pendingAuthSessions = new Map(); // nonce -> { payload, expiresAt }
 // Only web links may be handed to the OS; other schemes (file:, ms-msdt:, search-ms:, custom
 // protocol handlers) can launch local programs.
 const SAFE_EXTERNAL_PROTOCOLS = new Set(["https:", "http:"]);
+// The helpline in the "needs support" notice. Only these exact links: any other tel: link could dial a paid number.
+const SAFE_EXTERNAL_LINKS = new Set(["tel:14416"]);
 function openExternalSafe(rawUrl) {
 	try {
 		const parsed = new URL(rawUrl);
-		if (!SAFE_EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
+		if (!SAFE_EXTERNAL_PROTOCOLS.has(parsed.protocol) && !SAFE_EXTERNAL_LINKS.has(parsed.href)) {
 			console.warn("[Security] Blocked openExternal for scheme:", parsed.protocol);
 			return false;
 		}
