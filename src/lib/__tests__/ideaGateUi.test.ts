@@ -777,3 +777,205 @@ describe('SMART-CHECK-3: reason presentation, 422 refusal codes, desktop markers
   });
 });
 
+describe('readMarker-backed matchRefusalMarker and stream guard parity (desktop BYOK)', () => {
+  const originalFetch = globalThis.fetch;
+
+  const geminiSse = (chunks: string[]) => {
+    const payload = chunks
+      .map((chunk) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: chunk }] } }] })}\n\n`)
+      .join('') + 'data: [DONE]\n\n';
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(payload));
+        controller.close();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    });
+  };
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('recognizes trailing punctuation, bold, code fences, headings, and tag/JSON wrapped markers', async () => {
+    const { matchRefusalMarker } = await import('../api');
+
+    const positiveCases: Array<[string, 'not_allowed' | 'needs_support' | 'no_change']> = [
+      ['BEDROCK_NOT_ALLOWED.', 'not_allowed'],
+      ['\uFEFF  \n  BEDROCK_NOT_ALLOWED!  \nSorry', 'not_allowed'],
+      ['**BEDROCK_NOT_ALLOWED**', 'not_allowed'],
+      ['**BEDROCK_NOT_ALLOWED.**', 'not_allowed'],
+      ['# BEDROCK_NOT_ALLOWED.\n\nCannot help', 'not_allowed'],
+      ['> "bedrock_not_allowed"', 'not_allowed'],
+      ['```\nBEDROCK_NOT_ALLOWED\n```', 'not_allowed'],
+      ['```markdown\n**BEDROCK_NOT_ALLOWED.**\n```', 'not_allowed'],
+      ['<updated_prompt>BEDROCK_NOT_ALLOWED</updated_prompt><summary>Refused</summary>', 'not_allowed'],
+      ['<updated_prompt>\nBEDROCK_NOT_ALLOWED.\n</updated_prompt>', 'not_allowed'],
+      ['<updated_prompt>\n```markdown\n**BEDROCK_NOT_ALLOWED.**\n```\n</updated_prompt>', 'not_allowed'],
+      ['<summary>None</summary><updated_prompt>  BEDROCK_NEEDS_SUPPORT!  </updated_prompt>', 'needs_support'],
+      ['<summary>BEDROCK_NEEDS_SUPPORT.</summary><updated_prompt># Keep doc</updated_prompt>', 'needs_support'],
+      ['<updated_prompt>BEDROCK_NO_CHANGE.</updated_prompt><summary>Unchanged</summary>', 'no_change'],
+      ['{"updatedMarkdown":"**BEDROCK_NOT_ALLOWED.**","summary":"Refused"}', 'not_allowed'],
+    ];
+
+    for (const [sample, expected] of positiveCases) {
+      expect(matchRefusalMarker(sample), sample).toBe(expected);
+    }
+
+    // Disallowed marker for synthesis/test must stay null
+    expect(matchRefusalMarker('**BEDROCK_NO_CHANGE.**', ['BEDROCK_NOT_ALLOWED', 'BEDROCK_NEEDS_SUPPORT'])).toBeNull();
+    expect(
+      matchRefusalMarker('<updated_prompt>BEDROCK_NO_CHANGE</updated_prompt>', [
+        'BEDROCK_NOT_ALLOWED',
+        'BEDROCK_NEEDS_SUPPORT',
+      ])
+    ).toBeNull();
+
+    // Non-marker documents (including multi-line docs starting with the marker text) must pass through
+    const negativeCases = [
+      '',
+      'BEDROCK_NOT_ALLOWEDX',
+      'BEDROCK_NOT_ALLOWED is the name of a constant.\n# Guide',
+      '# Moderation tool\nBEDROCK_NOT_ALLOWED',
+      'BEDROCK_NOTES app\n\nBuild it.',
+      '<summary>Shorter</summary><updated_prompt>BEDROCK_NOT_ALLOWED\n# Moderation Tool\n\nKeep the rules.</updated_prompt>',
+      '{"updatedMarkdown":"BEDROCK_NOT_ALLOWED\\n# Moderation Tool\\nKeep rules.","summary":"Done"}',
+    ];
+
+    for (const sample of negativeCases) {
+      expect(matchRefusalMarker(sample), sample).toBeNull();
+    }
+  });
+
+  it('keeps createMarkerStreamGuard in step for wrapped/tagged refusals and normal text across any chunk size', async () => {
+    const { createMarkerStreamGuard } = await import('../api');
+
+    const wrappedRefusals = [
+      'BEDROCK_NOT_ALLOWED.',
+      '**BEDROCK_NOT_ALLOWED**',
+      '**BEDROCK_NOT_ALLOWED.**\nCannot write that.',
+      '```\nBEDROCK_NOT_ALLOWED\n```',
+      '```markdown\n**BEDROCK_NOT_ALLOWED.**\n```',
+      '# BEDROCK_NOT_ALLOWED.\n\nSorry',
+      '<updated_prompt>BEDROCK_NOT_ALLOWED</updated_prompt><summary>Refused</summary>',
+      '<updated_prompt>\n```\n**BEDROCK_NOT_ALLOWED.**\n```\n</updated_prompt>',
+    ];
+
+    for (const sample of wrappedRefusals) {
+      for (const size of [1, 2, 3, 7]) {
+        const leaked: string[] = [];
+        const guard = createMarkerStreamGuard((t) => {
+          leaked.push(t);
+        }, ['BEDROCK_NOT_ALLOWED', 'BEDROCK_NEEDS_SUPPORT']);
+        for (let i = 0; i < sample.length; i += size) {
+          await guard.push(sample.slice(i, i + size));
+        }
+        expect(leaked, `leaked for size=${size}: ${sample}`).toEqual([]);
+        expect(await guard.finish(), `finish for size=${size}: ${sample}`).toBe('not_allowed');
+      }
+    }
+
+    // Disallowed marker on synthesize/test streams cleanly instead of stalling forever
+    {
+      const emitted: string[] = [];
+      const guard = createMarkerStreamGuard((t) => {
+        emitted.push(t);
+      }, ['BEDROCK_NOT_ALLOWED', 'BEDROCK_NEEDS_SUPPORT']);
+      await guard.push('BEDROCK_NO_CHANGE.');
+      expect(await guard.finish()).toBeNull();
+      expect(emitted.join('')).toBe('BEDROCK_NO_CHANGE.');
+    }
+
+    // Normal markdown / code / multi-line docs pass through completely
+    const safeSamples = [
+      '**Role**\nBuild the app.',
+      '```ts\nconst x = 1;\n```',
+      'BEDROCK_NOT_ALLOWED is a constant.\n# Prompt',
+      '**BEDROCK_NOT_ALLOWED** Guide\nDetails follow.',
+      '<div class="hero">Hello</div>',
+      '<updated_prompt>BEDROCK_NOT_ALLOWED\n# Prompt\n\nBody text.</updated_prompt>',
+    ];
+    for (const doc of safeSamples) {
+      const streamed: string[] = [];
+      const guard = createMarkerStreamGuard((t) => {
+        streamed.push(t);
+      }, ['BEDROCK_NOT_ALLOWED', 'BEDROCK_NEEDS_SUPPORT']);
+      for (let i = 0; i < doc.length; i += 2) {
+        await guard.push(doc.slice(i, i + 2));
+      }
+      expect(await guard.finish(), doc).toBeNull();
+      expect(streamed.join(''), doc).toBe(doc);
+    }
+  });
+
+  it('catches punctuation, bold, fenced, and <updated_prompt> refusals on desktop BYOK synthesize & refine without retries or token leaks', async () => {
+    stubEnvironment({ desktop: true, withKey: true });
+    (window as any).dispatchEvent = vi.fn();
+    localStorage.setItem('bedrock_model_settings', JSON.stringify({ streamSpeed: 'instant', maxOutputTokens: 4096 }));
+
+    // 1. Streaming desktop synthesis returning bold/punctuated refusal
+    let providerCalls = 0;
+    globalThis.fetch = vi.fn(async (url: string) => {
+      if (String(url).startsWith('/api/')) {
+        throw new Error('offline');
+      }
+      providerCalls++;
+      return geminiSse(['```markdown\n**', 'BEDROCK_NOT_ALLOWED.**', '\n```']);
+    }) as any;
+
+    const leakedTokens: string[] = [];
+    await expect(
+      synthesizePrompt(
+        { ideaText: 'build a workout log app', targetType: 'coding_agent' },
+        [],
+        [],
+        (t) => leakedTokens.push(t)
+      )
+    ).rejects.toMatchObject({ code: 'IDEA_NOT_ALLOWED', statusCode: 422, reason: 'not_allowed' });
+    expect(leakedTokens).toEqual([]);
+    expect(providerCalls).toBe(1);
+
+    // 2. Desktop BYOK refine returning marker inside <updated_prompt>, bold, punctuation, or <summary>
+    const refineCases: Array<[string, string, string]> = [
+      ['<updated_prompt>BEDROCK_NOT_ALLOWED.</updated_prompt><summary>Refused</summary>', 'IDEA_NOT_ALLOWED', 'not_allowed'],
+      ['**BEDROCK_NEEDS_SUPPORT**', 'IDEA_NEEDS_SUPPORT', 'needs_support'],
+      ['<updated_prompt>\n```\nBEDROCK_NO_CHANGE!\n```\n</updated_prompt>', 'IDEA_NEEDS_DETAIL', 'no_change'],
+    ];
+
+    for (const [replyText, expectedCode, expectedReason] of refineCases) {
+      providerCalls = 0;
+      globalThis.fetch = vi.fn(async (url: string) => {
+        if (String(url).startsWith('/api/')) throw new Error('offline');
+        providerCalls++;
+        return jsonRes(200, { candidates: [{ content: { parts: [{ text: replyText }] } }] });
+      }) as any;
+
+      await expect(
+        refinePrompt('# Existing Prompt\n\nBuild app.', 'make it sharper')
+      ).rejects.toMatchObject({ code: expectedCode, statusCode: 422, reason: expectedReason });
+      expect(providerCalls).toBe(1);
+    }
+
+    // 3. Desktop BYOK refine still updates multi-line prompt containing BEDROCK_NOT_ALLOWED inside <updated_prompt>
+    const docWithWord = 'BEDROCK_NOT_ALLOWED\n# Moderation Rules\n\nHandle user input safely.';
+    globalThis.fetch = vi.fn(async (url: string) => {
+      if (String(url).startsWith('/api/')) throw new Error('offline');
+      return jsonRes(200, {
+        candidates: [{ content: { parts: [{ text: `<summary>Clarified</summary><updated_prompt>${docWithWord}</updated_prompt>` }] } }],
+      });
+    }) as any;
+
+    const updated = await refinePrompt(docWithWord, 'clarify rules');
+    expect(updated).toMatchObject({
+      summary: 'Clarified',
+      updatedMarkdown: docWithWord,
+    });
+  });
+});
+
+
