@@ -2093,13 +2093,15 @@ export const testPromptWithMetrics = async (
   modelId: string,
   systemPrompt: string,
   userPrompt: string,
-  onToken?: (token: string) => void
+  onToken?: (token: string) => void,
+  compareSide?: 'A' | 'B'
 ): Promise<{ text: string; metrics: ArenaBenchmarkMetrics }> => {
   const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
   let firstTokenTime: number | null = null;
 
   const text = await callLLM(userPrompt, modelId, 'test', {
     systemPrompt,
+    compareSide,
     onToken: (token: string) => {
       if (firstTokenTime === null) {
         firstTokenTime = typeof performance !== 'undefined' ? performance.now() : Date.now();

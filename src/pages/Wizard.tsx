@@ -618,26 +618,6 @@ export default function Wizard() {
                 className="fixed inset-0 bg-black/60 backdrop-blur-sm z-20 md:hidden"
               />
             )}
-
-            {/* Floating Expand Trigger when minimized */}
-            <AnimatePresence>
-              {isSidebarCollapsed && (
-                <motion.button
-                  key="floating-history-btn"
-                  initial={{ opacity: 0, x: -16, scale: 0.95 }}
-                  animate={{ opacity: 1, x: 0, scale: 1 }}
-                  exit={{ opacity: 0, x: -16, scale: 0.95 }}
-                  transition={{ duration: 0.2, ease: "easeOut" }}
-                  type="button"
-                  onClick={toggleSidebar}
-                  className="fixed z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sf-0c0d10/95 border border-white/10 text-neutral-300 hover:text-white hover:border-white/20 shadow-xl backdrop-blur-xl transition-colors cursor-pointer group top-22 left-4"
-                  title="Show previous prompts"
-                >
-                  <PanelLeftOpen className="w-4 h-4 text-copper-400 group-hover:scale-110 transition-transform" />
-                  <span className="text-xs font-mono">History</span>
-                </motion.button>
-              )}
-            </AnimatePresence>
           </>
         )}
 
@@ -648,6 +628,29 @@ export default function Wizard() {
             ? "h-full min-h-full flex flex-col flex-1 py-6" 
             : cn("py-6 lg:py-10 min-h-[calc(100vh-80px)]", !isSidebarCollapsed && "md:pl-80")
         )}>
+        {/* Keep the History trigger in flow above the title on phones so it never covers headings or step badges */}
+        {!isDesktop && (
+          <AnimatePresence>
+            {isSidebarCollapsed && (
+              <div className="mb-4 md:mb-0 flex justify-start">
+                <motion.button
+                  key="floating-history-btn"
+                  initial={{ opacity: 0, x: -16, scale: 0.95 }}
+                  animate={{ opacity: 1, x: 0, scale: 1 }}
+                  exit={{ opacity: 0, x: -16, scale: 0.95 }}
+                  transition={{ duration: 0.2, ease: "easeOut" }}
+                  type="button"
+                  onClick={toggleSidebar}
+                  className="relative md:fixed z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-sf-0c0d10/95 border border-white/10 text-neutral-300 hover:text-white hover:border-white/20 shadow-xl backdrop-blur-xl transition-colors cursor-pointer group md:top-22 md:left-4"
+                  title="Show previous prompts"
+                >
+                  <PanelLeftOpen className="w-4 h-4 text-copper-400 group-hover:scale-110 transition-transform" />
+                  <span className="text-xs font-mono">History</span>
+                </motion.button>
+              </div>
+            )}
+          </AnimatePresence>
+        )}
         <div className={cn(
           "w-full flex flex-col gap-12 transition-all duration-500",
           isDesktop && questions.length === 0 ? "my-auto" : ""
