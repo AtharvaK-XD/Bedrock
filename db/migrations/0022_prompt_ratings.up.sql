@@ -1,8 +1,10 @@
 -- 0022_prompt_ratings: numbers that show how good the generated documents are (PROMPT-QUALITY-ALL-AGENTS.md, Part C).
 --   "Trace"         four new optional columns: type, length class, prompt version, result of the quality check.
 --   "PromptRating"  NEW: thumbs up / down of a signed-in user for one generated document, with up to 3 fixed reasons.
--- No column can hold free text: every value is a fixed list or a short code without spaces. No idea, no answer, no
--- document is stored here.
+-- No column can hold free text: every value is a fixed list, a short code without spaces, or a model name. No idea, no
+-- answer, no document is stored here. A model name looks like "Google Gemini Flash (latest) (gemini-flash-latest)": at
+-- most 5 words, then at most 2 brackets without spaces inside, 100 characters in all. A sentence does not fit; a name
+-- of another shape is stored as 'other' in the rating.
 -- "Trace": the columns are empty for every existing row, so nothing is rewritten; the lock lasts a moment.
 -- "PromptRating".trace_id has NO foreign key on purpose: usage records are deleted after 90 days (or by "clear my
 -- traces"), a rating is kept for 180 days. So a rating holds its own copy of type, length, model and version.
@@ -55,7 +57,8 @@ CREATE TABLE IF NOT EXISTS "PromptRating" (
     AND trace_id ~ '^[A-Za-z0-9_-]{1,100}$'
     AND target_type IN ('coding_agent', 'image_generation', 'video_generation', 'writing', 'freelancer_brief', 'hackathon_pitch', 'no_code', 'other')
     AND depth IN ('short', 'standard', 'full')
-    AND model_target ~ '^[A-Za-z0-9._:/@+-]{1,100}$'
+    AND char_length(model_target) <= 100
+    AND model_target ~ '^[A-Za-z0-9._:/@+-]+( [A-Za-z0-9._:/@+-]+){0,4}( \([A-Za-z0-9._:/@+-]+\)){0,2}$'
     AND prompt_version ~ '^[A-Za-z0-9._-]{1,32}$'
   ),
   CONSTRAINT "PromptRating_rating_chk" CHECK (rating IN ('up', 'down')),
@@ -91,7 +94,10 @@ BEGIN
   NEW.target_type := t.target_type;
   NEW.depth := t.depth;
   NEW.prompt_version := t.prompt_version;
-  NEW.model_target := CASE WHEN t.model_target ~ '^[A-Za-z0-9._:/@+-]{1,100}$' THEN t.model_target ELSE 'other' END;
+  -- same rule as in "PromptRating_codes_chk"
+  NEW.model_target := CASE WHEN char_length(t.model_target) <= 100
+    AND t.model_target ~ '^[A-Za-z0-9._:/@+-]+( [A-Za-z0-9._:/@+-]+){0,4}( \([A-Za-z0-9._:/@+-]+\)){0,2}$'
+    THEN t.model_target ELSE 'other' END;
   RETURN NEW;
 END $$;
 -- migrate:break

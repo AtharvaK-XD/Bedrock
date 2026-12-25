@@ -6,6 +6,7 @@ import { errorOf, loadPglite, migrateDown, migrateUp, neonLike, readDbFile, read
 import { collectStats } from '../../db/lib/stats.mjs';
 // @ts-ignore plain .mjs without types
 import { anonymize, markDev } from '../../db/lib/anonymize.mjs';
+import { AI_PROVIDERS } from '../../api/_lib/loadBalancer';
 
 const PGlite = await loadPglite();
 const PAGING = readDbFile('PAGING.md').replace(/\r\n/g, '\n');
@@ -109,10 +110,35 @@ describe.skipIf(!PGlite)('0022 as the app role', () => {
     });
   });
 
-  it('a model name with spaces is not copied into the rating, and the rating still works', async () => {
-    await asApp(() => doc(db, 'TRC-m', 'ua', [undefined, undefined, undefined, SENTENCE]));
-    expect(await save('TRC-m', 'ua', 'up')).toHaveLength(1);
-    expect(await rows(db, `SELECT model_target FROM "PromptRating" WHERE trace_id = 'TRC-m'`)).toEqual([{ model_target: 'other' }]);
+  /** The model name a rating gets when the usage record names this model. */
+  const copiedModel = async (model: string) => {
+    const id = `TRC-m${++n}`;
+    await asApp(() => doc(db, id, 'ua', [undefined, undefined, undefined, model]));
+    expect(await save(id, 'ua', 'up'), model).toHaveLength(1); // the rating itself always works
+    return (await rows(db, 'SELECT model_target FROM "PromptRating" WHERE trace_id = $1', [id]))[0].model_target;
+  };
+
+  it('every model name the server can store is copied as it is', async () => {
+    expect(AI_PROVIDERS.length).toBeGreaterThanOrEqual(5);
+    // api/_lib/ai.ts stores "name (model)"; ratingsBackend.local.test.ts checks that with the real code
+    const real = AI_PROVIDERS.flatMap((p) => [`${p.name} (${p.model})`, p.name, p.model]);
+    for (const name of [...real, 'Google Gemini Flash (latest) (gemini-flash-latest)', 'gemini-2.5-flash', 'unavailable']) {
+      expect(await copiedModel(name)).toBe(name);
+    }
+  });
+
+  it('text is not copied as a model name: a sentence, brackets with a sentence, other signs, more than 100 characters', async () => {
+    const bad = [SENTENCE, 'my idea is an app for mothers', `Groq (${SENTENCE})`, `Groq GPT-OSS 120B (openai/gpt-oss-120b) ${SENTENCE}`, 'Groq (a) (b) (c)', 'Is it good?', "it's mine", 'a, b',
+      'two\nlines', 'two  spaces', ' x', 'x ', '', 'x'.repeat(101), `${'x'.repeat(60)} (${'y'.repeat(60)})`];
+    for (const name of bad) expect(await copiedModel(name), name).toBe('other');
+    expect(await copiedModel('x'.repeat(100))).toBe('x'.repeat(100));
+    // the table refuses it too, also without the trigger that makes the copy
+    await doc(db, 'TRC-chk', 'ua');
+    await db.query('ALTER TABLE "PromptRating" DISABLE TRIGGER USER');
+    for (const name of bad) {
+      expect(await errorOf(db, `INSERT INTO "PromptRating"(id,user_id,trace_id,rating,target_type,model_target) VALUES ('chk','ua','TRC-chk','up','writing',$1)`, [name]), name).toMatch(/PromptRating_codes_chk/);
+    }
+    await db.query('ALTER TABLE "PromptRating" ENABLE TRIGGER USER');
   });
 
   it('a rating cannot be moved or relabelled, by the app or by the owner role; no TRUNCATE', async () => {
