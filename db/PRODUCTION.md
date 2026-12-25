@@ -39,8 +39,12 @@ expired plan and still be on the free plan. `/api/health` does not see the secon
 | 0019 | "delete my account" works for people who ever opened checkout; paid orders are kept without the link to the person | such accounts answer 409 `ACCOUNT_DELETION_NEEDS_SUPPORT` and nothing is deleted |
 | 0020 | a paid plan lasts 30 days per payment (`plan_expires_at`) | **do not take payments without it**: see the paragraph above. After such a mistake: db/RUNBOOK.md section 9 |
 | 0021 | Branching v2: version history, run stats, share links | those routes answer 503 `FEATURE_NOT_READY`; saving workflows still works |
-| 0022 | thumbs up / down on generated documents, quality numbers in `node db/stats.mjs` | rating answers 503 `FEATURE_NOT_READY`. Everything else works, **if** the backend writes usage records the old way when the new columns are missing (`trace_insert_labelled` in `db/PAGING.md`); without that fallback usage records would be lost until 0022 is applied |
+| 0022 | thumbs up / down on generated documents, quality numbers in `node db/stats.mjs` | rating answers 503 `FEATURE_NOT_READY`; usage records are stored without the quality labels. Everything else works, so the order is free (tested with the backend before and after ratings were added, `tests/db/ratingsBackend.local.test.ts`). Run `roles` again right after 0022, or ratings keep answering 503 |
 | 0018 | the sign-up wizard's birth date and "how did you hear about us" answers (new, optional "User" columns) | the profile still loads, those two answers are simply not stored (a save that carries them answers 503 `ONBOARDING_FIELDS_NOT_READY`) |
+
+**0022 was corrected on 2026-12-25 before it was applied anywhere** (real model names such as `Groq GPT-OSS 120B` are now
+kept in ratings). Older branches still hold the first version. Before you apply it, run this in the folder you apply from:
+`git merge-base --is-ancestor fa57852 HEAD; $LASTEXITCODE` must print `0`. Anything else: wrong version, stop.
 
 ## Step 0: safety net (must be done first)
 1. Neon console -> your project -> Branches -> create a branch **from production, at "now"**, named
