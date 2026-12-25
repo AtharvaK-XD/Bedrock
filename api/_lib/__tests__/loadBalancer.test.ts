@@ -9,6 +9,7 @@ import {
   recordProviderFailure,
   recordProviderSuccess,
   orderForFailover,
+  orderForSide,
   isProviderHealthy,
 } from '../loadBalancer.js';
 
@@ -29,6 +30,37 @@ describe('AI_PROVIDERS', () => {
   it('does not route traffic to the DeepSeek reasoning model', () => {
     expect(AI_PROVIDERS.some((p) => /deepseek/i.test(p.id) || /deepseek/i.test(p.model))).toBe(false);
     expect(AI_PROVIDERS).toHaveLength(5);
+  });
+});
+
+describe('orderForSide (two answers that are compared)', () => {
+  const down = (...ids: string[]) => {
+    fakeRedis = makeRedis({ mget: vi.fn(async (...keys: string[]) => keys.map((k) => (ids.includes(k.replace('circuit:ai:', '')) ? 'tripped' : null))) });
+  };
+  const first = async () => [(await orderForSide(AI_PROVIDERS, 'A'))[0].id, (await orderForSide(AI_PROVIDERS, 'B'))[0].id];
+  afterEach(() => {
+    fakeRedis = null;
+  });
+
+  it('never starts both sides on the same model, whichever models are down (all but one can be)', async () => {
+    const ids = AI_PROVIDERS.map((p) => p.id);
+    for (let mask = 0; mask < 2 ** ids.length; mask++) {
+      const off = ids.filter((_, i) => mask & (1 << i));
+      down(...off);
+      const [a, b] = await first();
+      if (off.length !== ids.length - 1) expect(a, off.join()).not.toBe(b);
+      expect(await orderForSide(AI_PROVIDERS, 'A')).toHaveLength(ids.length);
+    }
+  });
+  it('uses another service for each side, also when Gemini Flash has used up its day', async () => {
+    down('gemini-flash');
+    expect(await first()).toEqual(['groq-gpt-oss-120b', 'openrouter-gpt4o']);
+  });
+  it('works when only one service has a key', async () => {
+    down();
+    const groq = AI_PROVIDERS.filter((p) => p.provider === 'groq');
+    expect((await orderForSide(groq, 'A'))[0].id).toBe('groq-gpt-oss-120b');
+    expect((await orderForSide(groq, 'B'))[0].id).toBe('groq-gpt-oss-20b');
   });
 });
 

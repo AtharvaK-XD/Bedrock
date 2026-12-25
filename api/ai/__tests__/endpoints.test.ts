@@ -34,7 +34,7 @@ import refine from '../refine.js';
 import testEndpoint from '../test.js';
 import generateQuestions from '../generate-questions.js';
 import { AiCompletionError } from '../../_lib/ai.js';
-import { getUseCaseProfile } from '../../_lib/useCaseProfiles.js';
+import { NEUTRAL_QUESTIONS, getUseCaseProfile } from '../../_lib/useCaseProfiles.js';
 
 function mockReq(body: Record<string, unknown>, headers: Record<string, string> = {}) {
   return { method: 'POST', body, query: {}, headers } as any;
@@ -292,7 +292,8 @@ describe('AI endpoints', () => {
         executeAiCompletion.mockResolvedValue({ text, model: 'm' });
         const res = await ask();
         expect(res.statusCode).toBe(200);
-        expect(res.body).toEqual(profile.fallbackQuestions);
+        // A plain sentence may be a refusal: then the neutral questions, not the specialised ones
+        expect(res.body).toEqual(text.startsWith('Sorry') ? NEUTRAL_QUESTIONS : profile.fallbackQuestions);
         // Refunding here made "ask again until the answer is rejected" an endless run of free paid model calls
         expect(releaseQuota).not.toHaveBeenCalled();
       }
@@ -382,6 +383,19 @@ describe('AI endpoints', () => {
         expect(sys(0)).not.toContain('MANDATORY CODING RUNTIME');
         expect(sys(1)).toContain('VISUAL & CINEMATIC');
         expect(sys(1)).not.toContain('MANDATORY CODING RUNTIME');
+      });
+
+      it('a prompt that is only tested gets no document rules, and a comparison says which side it is', async () => {
+        executeAiCompletion.mockResolvedValue({ text: 'answer', model: 'm' });
+        signIn();
+        const before = executeAiCompletion.mock.calls.length;
+        await testEndpoint(mockReq({ prompt: 'one tagline for a plant app' }), mockRes());
+        await testEndpoint(mockReq({ prompt: 'a', systemPrompt: 'Be brief.', compareSide: 'B' }), mockRes());
+        await testEndpoint(mockReq({ prompt: 'a', compareSide: { $gt: '' } }), mockRes());
+        const call = (i: number) => executeAiCompletion.mock.calls[before + i];
+        for (const i of [0, 1, 2]) expect(call(i)[1]).not.toMatch(/GUARDRAILS|NEVER do|document title/);
+        expect(call(1)[1]).toContain('Be brief.');
+        expect([0, 1, 2].map((i) => call(i)[5].side)).toEqual([undefined, 'B', undefined]);
       });
 
       it('refine uses the rules of the document it refines, read from the document when the client sends no role', async () => {
@@ -535,19 +549,19 @@ describe('AI endpoints', () => {
     });
 
     describe('the trace and the log carry the real token count when the provider sent one', () => {
-      it('synthesize (JSON): counts the first call and the repair call', async () => {
+      it.each([false, true])('synthesize (stream: %s): counts the first call and the repair call', async (stream) => {
         signIn();
         executeAiCompletion
           .mockResolvedValueOnce({ text: 'too short', model: 'm', usage: { inputTokens: 100, outputTokens: 40, totalTokens: 140 } })
           .mockResolvedValueOnce({ text: 'still too short', model: 'm', usage: { inputTokens: 90, outputTokens: 30, totalTokens: 120 } });
-        await synthesize(mockReq({ idea: { rawText: 'an idea' } }), mockRes());
+        await synthesize(mockReq({ idea: { rawText: 'an idea' }, stream }), mockRes());
         expect(executeAiCompletion).toHaveBeenCalledTimes(2);
+        expect(traces()).toHaveLength(1);
         expect(traces()[0]).toMatchObject({ tokensUsed: 260, status: 'success' });
         expect(logLines().find((l: any) => l.route === 'ai/synthesize')).toMatchObject({ inputTokens: 190, outputTokens: 70 });
       });
 
       it.each([
-        ['synthesize stream', () => synthesize(mockReq({ idea: { rawText: 'an idea' }, stream: true }), mockRes())],
         ['refine', () => refine(mockReq({ currentPrompt: 'p', instruction: 'shorter' }), mockRes())],
         ['test', () => testEndpoint(mockReq({ prompt: 'hello' }), mockRes())],
         ['generate-questions', () => generateQuestions(mockReq({ ideaText: 'an idea' }), mockRes())],
@@ -758,10 +772,11 @@ describe('AI endpoints', () => {
       const res = mockRes();
       await synthesize(mockReq({ idea: { rawText: 'an idea' } }), res);
       expect(executeAiCompletion).toHaveBeenCalledTimes(2);
-      // both calls share one deadline
+      // the repair ends no later than the whole request, and after 20 s at most
       const d1 = executeAiCompletion.mock.calls[0][5].deadlineAt;
       const d2 = executeAiCompletion.mock.calls[1][5].deadlineAt;
-      expect(d1).toBe(d2);
+      expect(d2).toBeLessThanOrEqual(d1);
+      expect(d2).toBeLessThanOrEqual(Date.now() + 20_000);
     });
 
     it('skips the repair call when less than 15 s of the request budget remains', async () => {

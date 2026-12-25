@@ -38,10 +38,14 @@ export const INPUT_LIMITS = {
   idea: 4_000,
   answerValue: 1_000,
   answers: 30,
+  /** Each line of the corrected "Here is what I understood" (the model writes 200 characters at most) */
+  understanding: 1_000,
   questionText: 1_000,
   questions: 30,
   currentPrompt: 20_000,
   instruction: 2_000,
+  /** `section` of refine: one heading line */
+  sectionHeading: 500,
   testPrompt: 20_000,
   testSystemPrompt: 10_000,
 } as const;
@@ -225,7 +229,7 @@ export function sendAiFailure(res: VercelResponse, err: unknown, errorTitle: str
     res.setHeader('Retry-After', String(AI_BUSY_RETRY_AFTER_SECONDS));
     return res.status(503).json(payload);
   }
-  // The input was too big to finish within the output limit: the user can fix it, so not a server error
-  if (code === 'AI_OUTPUT_TRUNCATED') return res.status(422).json(payload);
+  // Too big to finish within the output limit, or refused content: caused by the text, so not a server error
+  if (code === 'AI_OUTPUT_TRUNCATED' || code === 'AI_CONTENT_BLOCKED') return res.status(422).json(payload);
   return res.status(500).json(payload);
 }

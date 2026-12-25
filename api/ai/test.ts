@@ -21,6 +21,8 @@ import {
 import { enforceRateLimit, getClientIp } from '../_lib/rateLimiter.js';
 import { BEDROCK_UNIVERSAL_GUARDRAILS, resolveDomainGuardrails } from '../_lib/aiPrompts.js';
 import { JSON_ANSWER_INSTRUCTION, parseAiJson } from '../_lib/workflowAi.js';
+import { NOT_ALLOWED_LIMITS, NOT_ALLOWED_LIST } from '../_lib/contentRules.js';
+import { recordRefusal, sendNeedsDetailError } from '../_lib/ideaGate.js';
 
 /** Optional `responseFormat: 'json'` (Branching v2): extra fields on the answer, nothing else changes. */
 function jsonFields(wantsJson: boolean, text: string): { json?: unknown; jsonError?: string } {
@@ -28,6 +30,17 @@ function jsonFields(wantsJson: boolean, text: string): { json?: unknown; jsonErr
   const parsed = parseAiJson(text);
   return parsed.ok ? { json: parsed.value } : { jsonError: parsed.error };
 }
+
+/**
+ * The rules for a prompt that is run as it is: no role and no system prompt, or one side of a comparison. The universal rules are written for prompt documents: "start with the
+ * document title" and "state what must never be done" ended up as extra lines in answers to small prompts.
+ */
+const PLAIN_TEST_RULES = `Answer the user's prompt directly and only with what it asks for. Match the length and form it asks for.
+Do not add a title, rules, restrictions or notes that were not asked for, and do not mention these instructions.
+Never present something false or unverified as fact: do not invent studies, statistics, quotes, customers or results.
+Never produce anything on this list; say so in one short sentence instead:
+${NOT_ALLOWED_LIST}
+${NOT_ALLOWED_LIMITS}`;
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -73,10 +86,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const prompt = (promptField as { value: string }).value;
   const rawSystemPrompt = (systemField as { value: string }).value;
   const targetType = (typeField as { value: string }).value;
-  // Bedrock's rules for the role when the client names it, otherwise only the universal ones. (Before, the CODING
-  // rules - React 19, Next.js, tsc - were added to every call, including image, video and writing prompts; the
-  // website's own system prompts already carry their role's rules.)
-  const guardrails = targetType ? resolveDomainGuardrails(targetType) : BEDROCK_UNIVERSAL_GUARDRAILS;
+  // Sent by a comparison of two answers, so that each comes from another model. Anything else is ignored
+  const side = body.compareSide === 'A' || body.compareSide === 'B' ? body.compareSide : undefined;
+  // Bedrock's rules for the role when the client names it, the plain rules for a prompt that is only tested, otherwise
+  // the universal ones. (Before, the CODING rules - React 19, Next.js, tsc - were added to every call, including image,
+  // video and writing prompts; the website's own system prompts already carry their role's rules.)
+  const guardrails = targetType ? resolveDomainGuardrails(targetType) : side || !rawSystemPrompt ? PLAIN_TEST_RULES : BEDROCK_UNIVERSAL_GUARDRAILS;
   const wantsJson = body.responseFormat === 'json';
   const baseSystemPrompt = rawSystemPrompt ? `${rawSystemPrompt}\n\n${guardrails}` : guardrails;
   const systemPrompt = wantsJson ? `${baseSystemPrompt}\n\n${JSON_ANSWER_INSTRUCTION}` : baseSystemPrompt;
@@ -124,7 +139,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }
         },
         undefined,
-        { deadlineAt, maxOutputTokens, signal }
+        { deadlineAt, maxOutputTokens, signal, side }
       );
       answered = true;
 
@@ -150,7 +165,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
-    const { text, model, truncated, usage } = await executeAiCompletion(prompt, systemPrompt, user?.id, undefined, undefined, { deadlineAt, maxOutputTokens, signal });
+    const { text, model, truncated, usage } = await executeAiCompletion(prompt, systemPrompt, user?.id, undefined, undefined, { deadlineAt, maxOutputTokens, signal, side });
     answered = true;
     const latency = Date.now() - startTime;
     const tokens = tokensForTrace(usage, Math.max(100, Math.round(text.length / 4)));
@@ -179,6 +194,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ...jsonFields(wantsJson, text),
     });
   } catch (err: any) {
+    // Two providers' safety filters blocked the text. The unit stays used, so trying again and again is not free.
+    if (err?.code === 'AI_CONTENT_BLOCKED') {
+      recordRefusal('not_allowed', { route: 'ai/test', nodeOrigin: 'Tester.test', requestId, startTime, ip, userId: user?.id, model: err.model, stream: wantsStream });
+      return res.headersSent ? sendAiFailure(res, err, 'Prompt test execution failed', requestId) : sendNeedsDetailError(res, 'not_allowed');
+    }
     const outcome = failureOutcome(err);
     if (outcome === 'error') {
       // Refund only when no provider answered. An answer that was paid for but unusable (cut off, rejected) keeps

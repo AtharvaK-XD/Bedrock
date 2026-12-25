@@ -3,6 +3,8 @@ import type { VercelResponse } from '@vercel/node';
 import { getDb, logSecurityEvent } from './db.js';
 import type { AuthenticatedUser } from './auth.js';
 import { getRedisClient } from './rateLimiter.js';
+import { dbLimitKind, isDailyTraceLimit, isMissingColumnError } from './dataHttp.js';
+import type { RoleKey } from './useCaseProfiles.js';
 
 // Suspicious patterns commonly used in prompt injection / system prompt extraction attacks.
 // Policy: FLAG ONLY. Bedrock users legitimately write about these topics (guardrail design),
@@ -81,7 +83,7 @@ export function checkPromptInjection(text: string, userId?: string, ipAddress?: 
   return true;
 }
 
-const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+export const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 
 /**
  * Server-side AI usage quotas (rolling 5-hour window).
@@ -97,12 +99,12 @@ const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
  */
 export type QuotaBucket = 'generation' | 'assist';
 
-const QUOTA_LIMITS: Record<QuotaBucket, { free: number; paid: number }> = {
+export const QUOTA_LIMITS: Record<QuotaBucket, { free: number; paid: number }> = {
   generation: { free: 10, paid: 500 },
   assist: { free: 100, paid: 1000 },
 };
 
-const QUOTA_EVENT: Record<QuotaBucket, string> = {
+export const QUOTA_EVENT: Record<QuotaBucket, string> = {
   generation: 'AI_QUOTA_GENERATION',
   assist: 'AI_QUOTA_ASSIST',
 };
@@ -399,12 +401,34 @@ export async function recordExecutionTrace(params: {
   modelTarget: string;
   tokensUsed: number;
   latencyMs: number;
-  /** 'not_a_request': the AI answered, and said the text is no idea (neither a success nor a fault) */
-  status: 'success' | 'error' | 'not_a_request';
+  /** The last three: the AI answered, and refused the text (neither a success nor a fault). See recordRefusal. */
+  status: 'success' | 'error' | 'not_a_request' | 'off_topic' | 'not_allowed';
+  /** Made by the route when the client gets it too (`generationId`); never an id from a client */
+  id?: string;
+  /** Only for a generated document: fixed words and short codes, no text of the user (migration 0022) */
+  document?: { type: RoleKey; depth: 'short' | 'standard' | 'full'; promptVersion: string; quality: 'passed' | 'improved' | 'needs_attention' };
 }) {
   try {
     const sql = getDb();
-    const traceId = `TRC-${crypto.randomUUID()}`;
+    const traceId = params.id ?? `TRC-${crypto.randomUUID()}`;
+
+    if (params.document) {
+      const d = params.document;
+      try {
+        await sql`
+          INSERT INTO "Trace" (id, user_id, node_origin, model_target, tokens_used, latency_ms, status, created_at,
+                               target_type, depth, prompt_version, quality_status)
+          VALUES (${traceId}, ${params.userId}, ${params.nodeOrigin}, ${params.modelTarget}, ${params.tokensUsed}, ${params.latencyMs}, ${params.status}, NOW(),
+                  ${d.type}, ${d.depth}, ${d.promptVersion}, ${d.quality})
+        `;
+        return;
+      } catch (err) {
+        // Migration 0022 is not applied yet, or the database does not know one of the labels: the usage record itself
+        // must not be lost. Every other error (also the daily limit) would only come back.
+        if (!isMissingColumnError(err) && !(dbLimitKind(err) && !isDailyTraceLimit(err))) throw err;
+        console.warn('[Trace] Stored without quality labels:', (err as { code?: string }).code);
+      }
+    }
 
     await sql`
       INSERT INTO "Trace" (id, user_id, node_origin, model_target, tokens_used, latency_ms, status, created_at)

@@ -4,6 +4,7 @@ import { getDb, UserRow } from '../_lib/db.js';
 import { effectivePlan } from '../_lib/billing.js';
 import { enforceRateLimit } from '../_lib/rateLimiter.js';
 import { handleDesktopTicket } from '../_lib/desktopTicket.js';
+import { handleUsage } from '../_lib/usage.js';
 import { handleDeleteAccount, handleClerkWebhook } from '../_lib/accountDeletion.js';
 import {
   DATA_LIMITS,
@@ -40,6 +41,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // "Delete my account": erases the caller's own data, then their sign-in account at Clerk
   if (req.query?.action === 'delete-account') {
     return handleDeleteAccount(req, res, user);
+  }
+
+  // How much of the 5-hour allowance is left (the mobile app's Account page)
+  if (req.query?.action === 'usage') {
+    return handleUsage(req, res, user);
   }
 
   const sql = getDb();

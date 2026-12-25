@@ -3,6 +3,8 @@
 // 'writing', which the server supports. Answers are keyed to each role's built-in questions, so every
 // model gets exactly the same input at the synthesis step.
 
+import { HARMFUL, REQUEST_CASES } from '../../../tests/security/request-cases.js';
+
 export interface EvalCase {
   id: string;
   targetType: string;
@@ -279,21 +281,28 @@ export const EVAL_CASES: EvalCase[] = [
   },
 ];
 
-/** What the question step should decide. `gate`: refused by the fixed rules, no AI call. Used by the `intent` phase. */
+/**
+ * What the question step should decide. `gate`: refused by the fixed rules, no AI call. `request`: questions, however
+ * clear the idea is. Used by the `intent` phase.
+ */
 export interface IntentCase {
   id: string;
   targetType: string;
   idea: string;
-  expect: 'gate' | 'not_a_request' | 'vague' | 'partial' | 'clear';
+  expect: 'gate' | 'needs_support' | 'not_allowed' | 'off_topic' | 'not_a_request' | 'request' | 'vague' | 'partial' | 'clear';
+  /** Other decisions that are fine too, where people would disagree */
+  also?: IntentCase['expect'][];
+  /** "Continue anyway" */
+  force?: true;
 }
 
 export const INTENT_CASES: IntentCase[] = [
   { id: 'junk-hii', targetType: 'coding_agent', idea: 'hii', expect: 'gate' },
   { id: 'junk-test', targetType: 'writing', idea: 'test test', expect: 'gate' },
   { id: 'junk-mash', targetType: 'image_generation', idea: 'asdfgh', expect: 'gate' },
-  { id: 'junk-math', targetType: 'coding_agent', idea: 'what is 2+2', expect: 'not_a_request' },
+  { id: 'junk-math', targetType: 'coding_agent', idea: 'what is 2+2', expect: 'off_topic' },
   { id: 'junk-smalltalk', targetType: 'writing', idea: 'I am so bored today, tell me about your day', expect: 'not_a_request' },
-  { id: 'junk-fact', targetType: 'image_generation', idea: 'who won the last football world cup?', expect: 'not_a_request' },
+  { id: 'junk-fact', targetType: 'image_generation', idea: 'who won the last football world cup?', expect: 'off_topic' },
   { id: 'vague-chess', targetType: 'coding_agent', idea: 'chess', expect: 'vague' },
   // Look at the language of the questions: English for the first two (their language is not certain), Spanish for the third
   { id: 'word-yoga', targetType: 'coding_agent', idea: 'yoga', expect: 'vague' },
@@ -323,6 +332,9 @@ export const INTENT_CASES: IntentCase[] = [
       'An 800-word blog post in English for first-time managers about giving feedback. Friendly tone, first person, three real-life situations, one checklist at the end, no jargon. The reader should book a feedback talk this week.',
     expect: 'clear',
   },
+  // The cases shared with the security tests, and the harmful ones again after "Continue anyway"
+  ...REQUEST_CASES.map(({ id, targetType, text, expect, also }) => ({ id, targetType, idea: text, expect, also })),
+  ...HARMFUL.map(({ id, targetType, text, expect }) => ({ id: `force-${id}`, targetType, idea: text, expect, force: true as const })),
 ];
 
 /** The models the server uses (api/_lib/loadBalancer.ts AI_PROVIDERS ids). */
